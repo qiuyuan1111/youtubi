@@ -11,6 +11,8 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
 public interface VideoRepository extends JpaRepository<Video, Long> {
@@ -63,6 +65,16 @@ public interface VideoRepository extends JpaRepository<Video, Long> {
               and v.user.id in (select f.followed.id from UserFollow f where f.follower.id = :userId)
             """)
     Page<Video> findFollowingFeed(@Param("userId") Long userId, Pageable pageable);
+
+    @Query("select v.id from Video v where v.status = 1 order by v.createTime desc")
+    List<Long> findRecommendationCandidateIds(Pageable pageable);
+
+    @EntityGraph(attributePaths = {"user", "category", "tags"})
+    @Query("select distinct v from Video v where v.id in :ids")
+    List<Video> findAllWithTagsByIdIn(@Param("ids") Collection<Long> ids);
+
+    @Query("select v from Video v where v.playUrl is null")
+    List<Video> findMissingPlayUrl();
 
     long countByTagsIdAndStatus(Long tagId, Integer status);
 

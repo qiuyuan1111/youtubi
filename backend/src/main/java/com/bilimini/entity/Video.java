@@ -36,6 +36,19 @@ public class Video {
     @Column(nullable = false)
     private String videoUrl;
 
+    /** 原始上传文件，保留用于重试转码。 */
+    private String sourceUrl;
+
+    /** 转码后的播放地址，未启用媒体处理时等于原始地址。 */
+    private String playUrl;
+
+    /** 0待处理，1处理中，2已就绪，3处理失败。 */
+    @Column(nullable = false, columnDefinition = "integer not null default 0")
+    private Integer mediaStatus = 0;
+
+    @Column(length = 500)
+    private String mediaError;
+
     private String coverUrl;
     private Integer duration = 0;
     private Long viewCount = 0L;

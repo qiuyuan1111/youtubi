@@ -58,6 +58,13 @@ public class VideoController {
         return videoService.detail(id, Optional.ofNullable(viewer));
     }
 
+    @GetMapping("/videos/{id}/media")
+    public Map<String, Object> media(
+            @PathVariable Long id,
+            @CurrentUser(required = false) User viewer) {
+        return videoService.mediaStatus(id, Optional.ofNullable(viewer));
+    }
+
     @PostMapping(value = "/videos", consumes = "multipart/form-data")
     public ResponseEntity<Map<String, Object>> upload(
             @CurrentUser User user,

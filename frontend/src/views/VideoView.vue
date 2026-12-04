@@ -20,12 +20,35 @@ const commentsPage = ref(0)
 const commentsTotalPages = ref(0)
 let lastProgress = 0
 
+const danmakuEnabled = ref(true)
+const danmakuList = ref([])
+const danmakuText = ref('')
+const danmakuColor = ref(0xFFFFFF)
+const danmakuBusy = ref(false)
+const activeDanmaku = ref([])
+const videoPlaying = ref(false)
+const DANMAKU_COLORS = [
+  { value: 0xFFFFFF, label: '白色' },
+  { value: 0xFB7299, label: '粉色' },
+  { value: 0x4C9BF5, label: '蓝色' },
+  { value: 0x2ECC71, label: '绿色' },
+  { value: 0xFFD700, label: '金色' },
+  { value: 0xFF8C00, label: '橙色' }
+]
+const emittedDanmaku = new Set()
+const danmakuTimers = new Set()
+let trackIndex = 0
+let lastDanmakuTime = 0
+let mediaPoll = null
+
 const isOwner = computed(() => Boolean(auth.user && video.value && auth.user.id === video.value.authorId))
 const canEdit = computed(() => isOwner.value || auth.user?.role === 'ADMIN')
 const statusText = computed(() => {
   if (!video.value) return ''
   if (video.value.status === 0) return '视频正在审核中，仅自己和管理员可见。'
   if (video.value.status === 2) return '该视频已下架，仅自己和管理员可见。'
+  if (video.value.mediaStatus === 0 || video.value.mediaStatus === 1) return '视频正在后台处理，稍后会自动刷新播放地址。'
+  if (video.value.mediaStatus === 3) return `媒体处理未完成：${video.value.mediaError || '已回退为原始视频'}`
   return ''
 })
 
@@ -39,11 +62,125 @@ async function load() {
     ])
     video.value = videoResponse.data
     applyComments(commentsResponse.data)
+    loadDanmaku()
+    startMediaPolling()
   } catch (exception) {
     error.value = errorMessage(exception)
   } finally {
     loading.value = false
   }
+}
+
+async function loadDanmaku() {
+  try {
+    const { data } = await api.get(`/videos/${route.params.id}/danmaku`, {
+      params: { start: 0, end: 86400 }
+    })
+    danmakuList.value = data
+  } catch {
+    danmakuList.value = []
+  }
+}
+
+function startMediaPolling() {
+  stopMediaPolling()
+  if (!video.value || (video.value.mediaStatus !== 0 && video.value.mediaStatus !== 1)) return
+  mediaPoll = setInterval(async () => {
+    try {
+      const { data } = await api.get(`/videos/${video.value.id}/media`)
+      video.value = { ...video.value, ...data }
+      if (data.mediaStatus === 2 || data.mediaStatus === 3) stopMediaPolling()
+    } catch {
+      stopMediaPolling()
+    }
+  }, 4000)
+}
+
+function stopMediaPolling() {
+  if (mediaPoll) {
+    clearInterval(mediaPoll)
+    mediaPoll = null
+  }
+}
+
+function syncDanmaku() {
+  if (!player.value || !danmakuEnabled.value) return
+  const time = player.value.currentTime || 0
+  if (Math.abs(time - lastDanmakuTime) > 1.5) {
+    clearActiveDanmaku()
+    emittedDanmaku.clear()
+    danmakuList.value.forEach(item => {
+      if (item.time < time - 1) emittedDanmaku.add(item.id)
+    })
+  }
+  lastDanmakuTime = time
+  for (const item of danmakuList.value) {
+    if (emittedDanmaku.has(item.id)) continue
+    if (item.time >= time - 0.4 && item.time <= time + 0.4) {
+      emittedDanmaku.add(item.id)
+      emitDanmaku(item)
+    }
+  }
+}
+
+function emitDanmaku(item) {
+  const track = trackIndex++ % 6
+  const entry = { ...item, track, uid: `${item.id}-${Date.now()}-${trackIndex}` }
+  activeDanmaku.value.push(entry)
+  const timer = setTimeout(() => {
+    activeDanmaku.value = activeDanmaku.value.filter(current => current.uid !== entry.uid)
+    danmakuTimers.delete(timer)
+  }, 9000)
+  danmakuTimers.add(timer)
+}
+
+function clearActiveDanmaku() {
+  danmakuTimers.forEach(timer => clearTimeout(timer))
+  danmakuTimers.clear()
+  activeDanmaku.value = []
+  trackIndex = 0
+}
+
+function toggleDanmaku() {
+  danmakuEnabled.value = !danmakuEnabled.value
+  if (!danmakuEnabled.value) clearActiveDanmaku()
+}
+
+async function sendDanmaku() {
+  if (!requireLogin() || danmakuBusy.value) return
+  const content = danmakuText.value.trim()
+  if (!content) return
+  if (!player.value) {
+    actionError.value = '视频尚未加载完成'
+    return
+  }
+  danmakuBusy.value = true
+  actionError.value = ''
+  try {
+    const time = Math.max(0, player.value.currentTime || 0)
+    const { data } = await api.post(`/videos/${video.value.id}/danmaku`, {
+      content,
+      time,
+      color: danmakuColor.value
+    })
+    danmakuText.value = ''
+    danmakuList.value.push(data)
+    emittedDanmaku.add(data.id)
+    if (danmakuEnabled.value) emitDanmaku(data)
+  } catch (exception) {
+    actionError.value = errorMessage(exception)
+  } finally {
+    danmakuBusy.value = false
+  }
+}
+
+function onPlay() {
+  videoPlaying.value = true
+}
+
+function onPause() {
+  videoPlaying.value = false
+  rememberProgress()
 }
 
 function decorate(comment) {
@@ -285,7 +422,11 @@ function formatTime(value) {
 }
 
 onMounted(load)
-onUnmounted(rememberProgress)
+onUnmounted(() => {
+  rememberProgress()
+  stopMediaPolling()
+  clearActiveDanmaku()
+})
 </script>
 
 <template>
@@ -298,7 +439,29 @@ onUnmounted(rememberProgress)
 
       <section class="video-main">
         <div class="player-shell">
-          <video ref="player" :src="video.videoUrl" controls playsinline @loadedmetadata="resumeProgress" @pause="rememberProgress"></video>
+          <video
+            ref="player"
+            :src="video.playUrl || video.videoUrl"
+            controls
+            playsinline
+            @loadedmetadata="resumeProgress"
+            @play="onPlay"
+            @pause="onPause"
+            @timeupdate="syncDanmaku"
+            @seeked="syncDanmaku"
+          ></video>
+          <div v-if="danmakuEnabled" class="danmaku-layer" aria-hidden="true">
+            <span
+              v-for="item in activeDanmaku"
+              :key="item.uid"
+              class="danmaku-item"
+              :style="{
+                top: (6 + item.track * 14) + '%',
+                color: item.color,
+                animationPlayState: videoPlaying ? 'running' : 'paused'
+              }"
+            >{{ item.content }}</span>
+          </div>
         </div>
         <div class="title-row">
           <h1>{{ video.title }}</h1>
@@ -308,6 +471,31 @@ onUnmounted(rememberProgress)
           <span>{{ video.viewCount }} 次播放</span>
           <span>{{ formatTime(video.createTime) }}</span>
           <span>{{ video.categoryName }}</span>
+        </div>
+
+        <div v-if="video.status === 1" class="danmaku-bar">
+          <button class="secondary-button danmaku-toggle" type="button" @click="toggleDanmaku">
+            {{ danmakuEnabled ? '关闭弹幕' : '开启弹幕' }}
+          </button>
+          <input
+            v-model="danmakuText"
+            maxlength="100"
+            :placeholder="auth.user ? '发一条友善的弹幕，按回车发送' : '登录后可以发送弹幕'"
+            @keyup.enter="sendDanmaku"
+          />
+          <div class="color-picker" aria-label="弹幕颜色">
+            <button
+              v-for="color in DANMAKU_COLORS"
+              :key="color.value"
+              class="color-dot"
+              :class="{ active: danmakuColor === color.value }"
+              :style="{ background: '#' + color.value.toString(16).padStart(6, '0') }"
+              :title="color.label"
+              type="button"
+              @click="danmakuColor = color.value"
+            ></button>
+          </div>
+          <button class="primary-button" type="button" :disabled="danmakuBusy || !danmakuText.trim()" @click="sendDanmaku">发送</button>
         </div>
 
         <div v-if="video.tags && video.tags.length" class="tag-row" aria-label="视频标签">
@@ -439,8 +627,21 @@ onUnmounted(rememberProgress)
 <style scoped>
 .video-page { width: min(1080px, calc(100% - 40px)); }
 .notice { margin-bottom: 18px; padding: 12px 16px; border-radius: 10px; color: #8a5a00; background: #fff7e6; }
-.player-shell { overflow: hidden; border-radius: 16px; background: #000; box-shadow: 0 18px 44px rgba(0,0,0,.16); }
+.player-shell { position: relative; overflow: hidden; border-radius: 16px; background: #000; box-shadow: 0 18px 44px rgba(0,0,0,.16); }
 .player-shell video { display: block; width: 100%; max-height: 68vh; aspect-ratio: 16 / 9; }
+.danmaku-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.danmaku-item { position: absolute; left: 100%; white-space: nowrap; font-size: 1.05rem; font-weight: 800; text-shadow: 0 1px 3px rgba(0,0,0,.8); animation: danmaku-scroll 8s linear forwards; }
+@keyframes danmaku-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(calc(-100vw - 100%)); }
+}
+.danmaku-bar { display: flex; align-items: center; gap: 10px; margin: 18px 0 4px; }
+.danmaku-bar input { flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid #d8dadd; border-radius: 9px; }
+.danmaku-toggle { flex: 0 0 auto; }
+.color-picker { display: flex; gap: 6px; }
+.color-dot { width: 20px; height: 20px; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #d8dadd; }
+.color-dot.active { box-shadow: 0 0 0 2px #0f0f0f; }
+@media (max-width: 640px) { .danmaku-bar { flex-wrap: wrap; } .danmaku-bar input { flex-basis: 100%; order: -1; } }
 .title-row { margin: 24px 0 10px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .title-row h1 { margin: 0; font-size: clamp(1.4rem, 3vw, 2rem); }
 .video-meta { display: flex; flex-wrap: wrap; gap: 16px; color: #9499a0; }

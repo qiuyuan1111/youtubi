@@ -27,18 +27,21 @@ public class AdminService {
     private final VideoCommentRepository commentRepository;
     private final NotificationService notificationService;
     private final VideoService videoService;
+    private final AuditService auditService;
 
     public AdminService(
             UserRepository userRepository,
             VideoRepository videoRepository,
             VideoCommentRepository commentRepository,
             NotificationService notificationService,
-            VideoService videoService) {
+            VideoService videoService,
+            AuditService auditService) {
         this.userRepository = userRepository;
         this.videoRepository = videoRepository;
         this.commentRepository = commentRepository;
         this.notificationService = notificationService;
         this.videoService = videoService;
+        this.auditService = auditService;
     }
 
     @Transactional(readOnly = true)
@@ -83,8 +86,13 @@ public class AdminService {
         }
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new NotFoundException("用户不存在"));
+        int previous = user.getStatus();
         user.setStatus(status);
         userRepository.save(user);
+        if (previous != status) {
+            auditService.record(administrator, status == 0 ? "USER_DISABLE" : "USER_ENABLE",
+                    "USER", id, user.getNickname());
+        }
     }
 
     @Transactional
@@ -97,6 +105,10 @@ public class AdminService {
         int previous = video.getStatus();
         video.setStatus(status);
         videoRepository.save(video);
+        if (previous != status) {
+            auditService.record(administrator, "VIDEO_STATUS", "VIDEO", id,
+                    "状态 " + previous + " -> " + status + "，" + video.getTitle());
+        }
         if (previous != status && (previous == 1 || status == 1)) {
             videoService.refreshTagUsage(video);
         }
@@ -114,7 +126,7 @@ public class AdminService {
     }
 
     @Transactional
-    public void changeCommentStatus(Long id, int status) {
+    public void changeCommentStatus(Long id, int status, User administrator) {
         if (status != 0 && status != 1) {
             throw new IllegalArgumentException("评论状态只能是0或1");
         }
@@ -138,6 +150,8 @@ public class AdminService {
             video.setCommentCount(video.getCommentCount() + 1);
             commentRepository.save(comment);
             videoRepository.save(video);
+            auditService.record(administrator, "COMMENT_RESTORE", "COMMENT", id,
+                    comment.getContent().substring(0, Math.min(100, comment.getContent().length())));
             return;
         }
 
@@ -168,6 +182,8 @@ public class AdminService {
             commentRepository.saveAll(toHide);
             video.setCommentCount(Math.max(0, video.getCommentCount() - toHide.size()));
             videoRepository.save(video);
+            auditService.record(administrator, "COMMENT_HIDE", "COMMENT", id,
+                    "级联隐藏 " + toHide.size() + " 条评论");
         }
     }
 
@@ -197,6 +213,8 @@ public class AdminService {
         result.put("status", video.getStatus());
         result.put("viewCount", video.getViewCount());
         result.put("commentCount", video.getCommentCount());
+        result.put("mediaStatus", video.getMediaStatus());
+        result.put("mediaError", video.getMediaError());
         result.put("createTime", video.getCreateTime());
         return result;
     }

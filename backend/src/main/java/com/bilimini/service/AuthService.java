@@ -7,6 +7,7 @@ import com.bilimini.repository.UserRepository;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -31,16 +32,22 @@ public class AuthService {
 
     private final UserRepository userRepository;
     private final BCryptPasswordEncoder passwordEncoder;
+    private final LoginRateLimiter loginRateLimiter;
+    private final MeterRegistry meterRegistry;
     private final SecretKey jwtKey;
     private final long expirationHours;
 
     public AuthService(
             UserRepository userRepository,
             BCryptPasswordEncoder passwordEncoder,
+            LoginRateLimiter loginRateLimiter,
+            MeterRegistry meterRegistry,
             @Value("${app.jwt-secret}") String jwtSecret,
             @Value("${app.jwt-expiration-hours}") long expirationHours) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
+        this.loginRateLimiter = loginRateLimiter;
+        this.meterRegistry = meterRegistry;
         String secret = jwtSecret == null ? "" : jwtSecret.trim();
         if (secret.isEmpty() || DEFAULT_JWT_SECRET.equals(secret) || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
             byte[] generated = new byte[32];
@@ -70,16 +77,26 @@ public class AuthService {
     }
 
     @Transactional(readOnly = true)
-    public Map<String, Object> login(LoginRequest request) {
-        User user = userRepository.findByUsername(request.username().trim())
-                .orElseThrow(() -> new IllegalArgumentException("用户名或密码错误"));
-        if (!passwordEncoder.matches(request.password(), user.getPassword())) {
-            log.warn("登录失败，密码错误: username={}", user.getUsername());
+    public Map<String, Object> login(LoginRequest request, String clientIp) {
+        String username = request.username().trim();
+        String rateKey = (clientIp == null ? "unknown" : clientIp) + "|" + username.toLowerCase();
+        loginRateLimiter.check(rateKey);
+        User user = userRepository.findByUsername(username).orElse(null);
+        if (user == null || !passwordEncoder.matches(request.password(), user.getPassword())) {
+            loginRateLimiter.failure(rateKey);
+            meterRegistry.counter("auth.login.failed").increment();
+            if (user != null) {
+                log.warn("登录失败，密码错误: username={}", user.getUsername());
+            }
             throw new IllegalArgumentException("用户名或密码错误");
         }
         if (user.getStatus() != 1) {
+            loginRateLimiter.failure(rateKey);
+            meterRegistry.counter("auth.login.failed").increment();
             throw new IllegalArgumentException("账号已被禁用");
         }
+        loginRateLimiter.success(rateKey);
+        meterRegistry.counter("auth.login.success").increment();
         log.info("用户登录成功: id={}, username={}", user.getId(), user.getUsername());
         return loginResult(user);
     }

@@ -1,36 +1,29 @@
 package com.bilimini.service;
 
 import com.bilimini.config.StorageException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import com.bilimini.service.storage.MediaStorage;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 import java.util.Set;
-import java.util.UUID;
 
 @Service
 public class StorageService {
-    private static final Logger log = LoggerFactory.getLogger(StorageService.class);
-
     private static final Set<String> VIDEO_EXTENSIONS = Set.of("mp4", "webm", "mov", "m4v");
     private static final Set<String> IMAGE_EXTENSIONS = Set.of("jpg", "jpeg", "png", "webp");
     private static final long MAX_VIDEO_BYTES = 500L * 1024 * 1024;
     private static final long MAX_COVER_BYTES = 20L * 1024 * 1024;
     private static final long MAX_AVATAR_BYTES = 5L * 1024 * 1024;
 
-    private final Path root;
+    private final MediaStorage mediaStorage;
 
-    public StorageService(@Value("${app.upload-dir}") String uploadDir) {
-        this.root = Path.of(uploadDir).toAbsolutePath().normalize();
+    public StorageService(MediaStorage mediaStorage) {
+        this.mediaStorage = mediaStorage;
     }
 
     public String storeVideo(MultipartFile file) {
@@ -49,23 +42,19 @@ public class StorageService {
     }
 
     public Path resolve(String url) {
-        if (url == null || !url.startsWith("/uploads/")) {
-            return null;
-        }
-        Path target = root.resolve(url.substring("/uploads/".length())).normalize();
-        return target.startsWith(root) ? target : null;
+        return mediaStorage.resolve(url);
+    }
+
+    public Path allocate(String folder, String extension) {
+        return mediaStorage.allocate(folder, extension);
+    }
+
+    public String urlOf(Path path) {
+        return mediaStorage.urlOf(path);
     }
 
     public void deleteByUrl(String url) {
-        Path target = resolve(url);
-        if (target == null) {
-            return;
-        }
-        try {
-            Files.deleteIfExists(target);
-        } catch (IOException exception) {
-            log.warn("删除文件失败: {}", target, exception);
-        }
+        mediaStorage.delete(url);
     }
 
     private String store(MultipartFile file, String folder, Set<String> allowed, long maxBytes,
@@ -81,22 +70,7 @@ public class StorageService {
             throw new IllegalArgumentException(errorMessage);
         }
         verifySignature(file, extension, errorMessage);
-
-        try {
-            Path directory = root.resolve(folder);
-            Files.createDirectories(directory);
-            String filename = UUID.randomUUID() + "." + extension;
-            Path target = directory.resolve(filename).normalize();
-            if (!target.startsWith(directory)) {
-                throw new IllegalArgumentException("文件路径不合法");
-            }
-            try (InputStream input = file.getInputStream()) {
-                Files.copy(input, target, StandardCopyOption.REPLACE_EXISTING);
-            }
-            return "/uploads/" + folder + "/" + filename;
-        } catch (IOException exception) {
-            throw new StorageException("文件保存失败", exception);
-        }
+        return mediaStorage.store(file, folder, extension);
     }
 
     private void verifySignature(MultipartFile file, String extension, String errorMessage) {

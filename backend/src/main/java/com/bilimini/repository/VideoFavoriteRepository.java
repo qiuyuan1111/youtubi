@@ -9,10 +9,14 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.List;
 import java.util.Optional;
 
 public interface VideoFavoriteRepository extends JpaRepository<VideoFavorite, Long> {
     Optional<VideoFavorite> findByUserIdAndVideoId(Long userId, Long videoId);
+
+    @Query("select f.video.id from VideoFavorite f where f.user.id = :userId")
+    List<Long> findVideoIdsByUserId(@Param("userId") Long userId);
 
     @EntityGraph(attributePaths = {"video", "video.user", "video.category"})
     @Query(value = "select f from VideoFavorite f where f.user.id = :userId and f.video.status = 1",

@@ -32,4 +32,17 @@ app:
   seed-admin: ${SEED_ADMIN:true}
   admin-username: ${ADMIN_USERNAME:admin}
   admin-password: ${ADMIN_PASSWORD:admin123}
+  media:
+    enabled: ${MEDIA_PROCESSING_ENABLED:true}
+    ffmpeg: ${FFMPEG_PATH:ffmpeg}
+    ffprobe: ${FFPROBE_PATH:ffprobe}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    metrics:
+      access: read_only
 

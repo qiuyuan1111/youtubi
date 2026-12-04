@@ -132,6 +132,18 @@ mvn test
 
 测试使用独立的内存 H2 数据库（`bilimini-test`）与临时上传目录，不会影响本地数据。
 
+### E2E 测试（Playwright）
+
+E2E 用例通过 Vite 代理访问后端，运行前先启动后端（默认 8080 端口）。首次运行还需安装 Chromium：
+
+```powershell
+cd frontend
+npx playwright install chromium
+npm run test:e2e
+```
+
+后端未启动时用例会自动跳过。管理端用例需设置环境变量 `E2E_ADMIN_USERNAME` / `E2E_ADMIN_PASSWORD` 后才会执行。
+
 
 ## 使用 Docker 启动 MySQL
 

@@ -9,3 +9,5 @@ frontend/dist/
 *.log
 .env
 
+frontend/test-results/
+frontend/playwright-report/

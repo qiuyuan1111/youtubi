@@ -9,10 +9,14 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.List;
 import java.util.Optional;
 
 public interface WatchHistoryRepository extends JpaRepository<WatchHistory, Long> {
     Optional<WatchHistory> findByUserIdAndVideoId(Long userId, Long videoId);
+
+    @Query("select h.video.id from WatchHistory h where h.user.id = :userId")
+    List<Long> findVideoIdsByUserId(@Param("userId") Long userId);
 
     @EntityGraph(attributePaths = {"video", "video.user", "video.category"})
     @Query(value = "select h from WatchHistory h where h.user.id = :userId and h.video.status = 1",

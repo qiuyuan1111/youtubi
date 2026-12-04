@@ -37,7 +37,11 @@ CREATE TABLE video (
     category_id BIGINT NOT NULL COMMENT '视频分类ID',
     title VARCHAR(100) NOT NULL COMMENT '视频标题',
     description TEXT DEFAULT NULL COMMENT '视频简介',
-    video_url VARCHAR(255) NOT NULL COMMENT '视频文件地址',
+    video_url VARCHAR(255) NOT NULL COMMENT '当前播放地址',
+    source_url VARCHAR(255) DEFAULT NULL COMMENT '原始上传文件地址',
+    play_url VARCHAR(255) DEFAULT NULL COMMENT '转码后的播放地址',
+    media_status INT NOT NULL DEFAULT 0 COMMENT '0待处理，1处理中，2已就绪，3处理失败',
+    media_error VARCHAR(500) DEFAULT NULL COMMENT '媒体处理失败原因',
     cover_url VARCHAR(255) DEFAULT NULL COMMENT '封面地址',
     duration INT NOT NULL DEFAULT 0 COMMENT '视频时长，单位为秒',
     view_count BIGINT NOT NULL DEFAULT 0 COMMENT '播放次数',
@@ -76,6 +80,34 @@ CREATE TABLE video_comment (
     KEY idx_comment_reply_to_user (reply_to_user_id),
     KEY idx_comment_reply_to_comment (reply_to_comment_id)
 ) ENGINE=InnoDB COMMENT='视频评论表';
+
+CREATE TABLE video_danmaku (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '弹幕ID',
+    video_id BIGINT NOT NULL COMMENT '视频ID',
+    user_id BIGINT NOT NULL COMMENT '发送用户ID',
+    content VARCHAR(100) NOT NULL COMMENT '弹幕内容',
+    time_seconds DOUBLE NOT NULL DEFAULT 0 COMMENT '弹幕出现时间，单位为秒',
+    color INT NOT NULL DEFAULT 16777215 COMMENT '弹幕颜色（RGB整数）',
+    status INT NOT NULL DEFAULT 1 COMMENT '0隐藏，1正常',
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_danmaku_video FOREIGN KEY (video_id) REFERENCES video(id) ON DELETE CASCADE,
+    CONSTRAINT fk_danmaku_user FOREIGN KEY (user_id) REFERENCES sys_user(id) ON DELETE CASCADE,
+    KEY idx_danmaku_video_time (video_id, status, time_seconds),
+    KEY idx_danmaku_user_time (user_id, create_time)
+) ENGINE=InnoDB COMMENT='视频弹幕表';
+
+CREATE TABLE audit_log (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '审计ID',
+    actor_id BIGINT NOT NULL COMMENT '操作管理员ID',
+    actor_name VARCHAR(50) NOT NULL COMMENT '操作人昵称快照',
+    action VARCHAR(50) NOT NULL COMMENT '操作类型',
+    target_type VARCHAR(30) NOT NULL COMMENT '目标类型',
+    target_id BIGINT DEFAULT NULL COMMENT '目标ID',
+    detail VARCHAR(500) DEFAULT NULL COMMENT '操作详情',
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_audit_actor_time (actor_id, create_time),
+    KEY idx_audit_target (target_type, target_id)
+) ENGINE=InnoDB COMMENT='管理操作审计日志表';
 
 CREATE TABLE video_like (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,

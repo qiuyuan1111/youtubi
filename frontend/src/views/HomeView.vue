@@ -17,6 +17,7 @@ const totalElements = ref(0)
 
 const followingFeed = () => route.query.feed === 'following' && Boolean(auth.user)
 const activeTag = computed(() => tags.value.find(tag => String(tag.id) === String(route.query.tagId)))
+const isRecommend = computed(() => !followingFeed() && route.query.sort === 'recommend')
 
 async function loadCategories() {
   const { data } = await api.get('/categories')
@@ -32,7 +33,8 @@ async function loadVideos() {
   loading.value = true
   error.value = ''
   try {
-    const params = followingFeed() ? {
+    const isRecommend = route.query.sort === 'recommend'
+    const params = followingFeed() || isRecommend ? {
       page: page.value,
       size: 12
     } : {
@@ -43,7 +45,7 @@ async function loadVideos() {
       tagId: route.query.tagId || undefined,
       sort: route.query.sort || 'latest'
     }
-    const url = followingFeed() ? '/feed/following' : '/videos'
+    const url = followingFeed() ? '/feed/following' : isRecommend ? '/recommendations' : '/videos'
     const { data } = await api.get(url, { params })
     videos.value = data.content
     totalPages.value = data.totalPages
@@ -62,6 +64,7 @@ function chooseTag(tagId) {
   page.value = 0
   const query = { ...route.query }
   delete query.feed
+  if (query.sort === 'recommend') delete query.sort
   if (tagId) query.tagId = tagId
   else delete query.tagId
   router.push({ path: '/', query })
@@ -71,6 +74,7 @@ function chooseCategory(categoryId) {
   page.value = 0
   const query = { ...route.query }
   delete query.feed
+  if (query.sort === 'recommend') delete query.sort
   if (categoryId) query.categoryId = categoryId
   else delete query.categoryId
   router.push({ path: '/', query })
@@ -80,8 +84,16 @@ function chooseSort(sort) {
   page.value = 0
   const query = { ...route.query }
   delete query.feed
-  if (sort === 'latest') delete query.sort
-  else query.sort = sort
+  if (sort === 'recommend') {
+    delete query.categoryId
+    delete query.tagId
+    delete query.keyword
+    query.sort = 'recommend'
+  } else if (sort === 'latest') {
+    delete query.sort
+  } else {
+    query.sort = sort
+  }
   router.push({ path: '/', query })
 }
 
@@ -153,10 +165,11 @@ onMounted(async () => {
     <section class="feed">
       <div class="feed-heading">
         <div>
-          <h1>{{ followingFeed() ? '关注动态' : route.query.keyword ? `“${route.query.keyword}”的搜索结果` : activeTag ? `#${activeTag.name}` : route.query.sort === 'views' ? '最多播放' : '最新发布' }}</h1>
+          <h1>{{ followingFeed() ? '关注动态' : route.query.keyword ? `“${route.query.keyword}”的搜索结果` : activeTag ? `#${activeTag.name}` : route.query.sort === 'recommend' ? '为你推荐' : route.query.sort === 'views' ? '最多播放' : '最新发布' }}</h1>
           <p v-if="route.query.keyword">为你找到 {{ totalElements }} 个相关视频</p>
         </div>
         <div v-if="!followingFeed()" class="sort-tabs" aria-label="视频排序方式">
+          <button :class="{ active: route.query.sort === 'recommend' }" @click="chooseSort('recommend')">为你推荐</button>
           <button :class="{ active: !route.query.sort || route.query.sort === 'latest' }" @click="chooseSort('latest')">最新发布</button>
           <button :class="{ active: route.query.sort === 'views' }" @click="chooseSort('views')">最多播放</button>
         </div>
@@ -181,7 +194,7 @@ onMounted(async () => {
         <div class="empty-illustration" aria-hidden="true">
           <svg viewBox="0 0 96 96"><rect x="15" y="22" width="66" height="48" rx="8" /><path d="m43 38 18 10-18 10zM32 78h32" /></svg>
         </div>
-        <h2>{{ followingFeed() ? '暂时没有关注动态' : route.query.keyword ? '没有找到相关视频' : '这里还没有视频' }}</h2>
+        <h2>{{ followingFeed() ? '暂时没有关注动态' : route.query.keyword ? '没有找到相关视频' : route.query.sort === 'recommend' ? '暂时没有可推荐的视频' : '这里还没有视频' }}</h2>
         <p>{{ followingFeed() ? '关注感兴趣的创作者后，他们的新视频会出现在这里。' : route.query.keyword ? '换一个关键词试试看。' : '发布第一个视频，让首页丰富起来。' }}</p>
         <RouterLink v-if="!followingFeed() && !route.query.keyword" class="primary-button" to="/upload">发布视频</RouterLink>
       </div>
@@ -202,6 +215,7 @@ onMounted(async () => {
               <template v-else>{{ (video.authorName || 'B').slice(0, 1) }}</template>
             </div>
             <div class="video-copy">
+              <span v-if="isRecommend && video.reason" class="reason-chip">{{ video.reason }}</span>
               <RouterLink :to="`/video/${video.id}`"><h2>{{ video.title }}</h2></RouterLink>
               <RouterLink class="channel-name" :to="`/user/${video.authorId}`">{{ video.authorName }}</RouterLink>
               <p>{{ formatCount(video.viewCount) }} 次观看 · {{ formatDate(video.createTime) }}</p>
@@ -230,5 +244,6 @@ onMounted(async () => {
 .tag-filter { flex: 0 0 auto; min-height: 32px; padding: 0 11px; border: 1px solid transparent; border-radius: 16px; color: #606060; background: #f5f5f5; font-size: .84rem; }
 .tag-filter:hover { background: #e9e9e9; }
 .tag-filter.active { border-color: #fb7299; color: #c42d56; background: #fff0f5; font-weight: 700; }
+.reason-chip { align-self: flex-start; display: inline-block; padding: 2px 8px; border-radius: 10px; color: #c42d56; background: #fff0f5; font-size: .74rem; font-weight: 700; }
 @media (max-width: 640px) { .tag-filter-strip { padding-inline: 12px; } }
 </style>

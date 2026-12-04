@@ -17,17 +17,23 @@ import com.bilimini.repository.VideoLikeRepository;
 import com.bilimini.repository.VideoRepository;
 import com.bilimini.repository.VideoTagRepository;
 import com.bilimini.repository.WatchHistoryRepository;
+import com.bilimini.repository.DanmakuRepository;
 import com.bilimini.util.VideoDurationReader;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.cache.annotation.Cacheable;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -49,8 +55,12 @@ public class VideoService {
     private final VideoCommentRepository commentRepository;
     private final WatchHistoryRepository historyRepository;
     private final VideoTagRepository tagRepository;
+    private final DanmakuRepository danmakuRepository;
     private final StorageService storageService;
     private final HistoryWriter historyWriter;
+    private final MediaService mediaService;
+    private final AuditService auditService;
+    private final MeterRegistry meterRegistry;
 
     public VideoService(
             VideoRepository videoRepository,
@@ -60,8 +70,12 @@ public class VideoService {
             VideoCommentRepository commentRepository,
             WatchHistoryRepository historyRepository,
             VideoTagRepository tagRepository,
+            DanmakuRepository danmakuRepository,
             StorageService storageService,
-            HistoryWriter historyWriter) {
+            HistoryWriter historyWriter,
+            MediaService mediaService,
+            AuditService auditService,
+            MeterRegistry meterRegistry) {
         this.videoRepository = videoRepository;
         this.categoryRepository = categoryRepository;
         this.favoriteRepository = favoriteRepository;
@@ -69,8 +83,12 @@ public class VideoService {
         this.commentRepository = commentRepository;
         this.historyRepository = historyRepository;
         this.tagRepository = tagRepository;
+        this.danmakuRepository = danmakuRepository;
         this.storageService = storageService;
         this.historyWriter = historyWriter;
+        this.mediaService = mediaService;
+        this.auditService = auditService;
+        this.meterRegistry = meterRegistry;
     }
 
     @Transactional(readOnly = true)
@@ -105,18 +123,13 @@ public class VideoService {
             throw new NotFoundException("视频不存在");
         }
 
-        long viewCount = video.getViewCount() == null ? 0 : video.getViewCount();
-        if (video.getStatus() == 1) {
-            videoRepository.incrementViewCount(id);
-            Long current = videoRepository.findViewCountById(id);
-            viewCount = current == null ? viewCount + 1 : current;
-        }
-
         WatchHistory history = null;
         if (viewer.isPresent()) {
             Long viewerId = viewer.get().getId();
             history = historyRepository.findByUserIdAndVideoId(viewerId, id).orElse(null);
             if (history == null) {
+                // 必须先于播放量自增：REQUIRES_NEW 插入需要 video 行的父键共享锁，
+                // 若外层事务已持有该行写锁会自锁直到 lock wait timeout。
                 try {
                     historyWriter.createIfAbsent(viewerId, id);
                 } catch (DataIntegrityViolationException ignored) {
@@ -124,6 +137,13 @@ public class VideoService {
                 }
                 history = historyRepository.findByUserIdAndVideoId(viewerId, id).orElse(null);
             }
+        }
+
+        long viewCount = video.getViewCount() == null ? 0 : video.getViewCount();
+        if (video.getStatus() == 1) {
+            videoRepository.incrementViewCount(id);
+            Long current = videoRepository.findViewCountById(id);
+            viewCount = current == null ? viewCount + 1 : current;
         }
 
         Map<String, Object> result = fullView(video);
@@ -136,9 +156,26 @@ public class VideoService {
         return result;
     }
 
+    @Transactional(readOnly = true)
+    public Map<String, Object> mediaStatus(Long id, Optional<User> viewer) {
+        Video video = videoRepository.findById(id)
+                .orElseThrow(() -> new NotFoundException("视频不存在"));
+        boolean owner = viewer.map(user -> user.getId().equals(video.getUser().getId())).orElse(false);
+        boolean admin = viewer.map(user -> "ADMIN".equals(user.getRole())).orElse(false);
+        if (video.getStatus() != 1 && !owner && !admin) {
+            throw new NotFoundException("视频不存在");
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("mediaStatus", video.getMediaStatus());
+        result.put("mediaError", video.getMediaError());
+        result.put("playUrl", video.getPlayUrl() == null ? video.getVideoUrl() : video.getPlayUrl());
+        result.put("coverUrl", video.getCoverUrl());
+        result.put("duration", video.getDuration());
+        return result;
+    }
+
     @Transactional
-    public Map<String, Object> upload(
-            User user,
+    public Map<String, Object> upload(User user,
             String title,
             String description,
             Long categoryId,
@@ -165,6 +202,9 @@ public class VideoService {
             video.setTitle(title.trim());
             video.setDescription(description == null ? "" : description.trim());
             video.setVideoUrl(videoUrl);
+            video.setSourceUrl(videoUrl);
+            video.setPlayUrl(videoUrl);
+            video.setMediaStatus(mediaService.enabled() ? 0 : 2);
             video.setCoverUrl(coverUrl);
             video.setDuration(VideoDurationReader.readSeconds(
                     storageService.resolve(videoUrl), extensionOf(videoFile.getOriginalFilename())));
@@ -172,6 +212,8 @@ public class VideoService {
             video.setTags(tags);
             Video saved = videoRepository.saveAndFlush(video);
             tags.forEach(tag -> refreshUseCount(tag.getId()));
+            meterRegistry.counter("video.upload").increment();
+            scheduleMediaProcessing(saved.getId());
             log.info("用户 {} 上传视频 {}（待审核）", user.getId(), saved.getId());
             return fullView(saved);
         } catch (RuntimeException exception) {
@@ -254,6 +296,7 @@ public class VideoService {
     }
 
     @Transactional(readOnly = true)
+    @Cacheable("tags")
     public List<Map<String, Object>> tags() {
         return tagRepository.findAllByStatusOrderByIdAsc(1).stream()
                 .map(tag -> Map.<String, Object>of("id", tag.getId(), "name", tag.getName()))
@@ -274,17 +317,25 @@ public class VideoService {
         commentRepository.detachReplyTargets(id);
         commentRepository.detachReplies(id);
         commentRepository.deleteByVideoId(id);
+        danmakuRepository.deleteByVideoId(id);
         likeRepository.deleteByVideoId(id);
         favoriteRepository.deleteByVideoId(id);
         historyRepository.deleteByVideoId(id);
 
-        String videoUrl = video.getVideoUrl();
-        String coverUrl = video.getCoverUrl();
+        Set<String> files = new HashSet<>();
+        files.add(video.getVideoUrl());
+        files.add(video.getSourceUrl());
+        files.add(video.getPlayUrl());
+        files.add(video.getCoverUrl());
+        Long authorId = video.getUser().getId();
+        String deletedTitle = video.getTitle();
         videoRepository.delete(video);
         videoRepository.flush();
         tagIds.forEach(this::refreshUseCount);
-        storageService.deleteByUrl(videoUrl);
-        storageService.deleteByUrl(coverUrl);
+        files.forEach(storageService::deleteByUrl);
+        if ("ADMIN".equals(user.getRole()) && !authorId.equals(user.getId())) {
+            auditService.record(user, "VIDEO_DELETE", "VIDEO", id, deletedTitle);
+        }
         log.info("用户 {} 删除视频 {}", user.getId(), id);
     }
 
@@ -333,6 +384,7 @@ public class VideoService {
     }
 
     @Transactional(readOnly = true)
+    @Cacheable("categories")
     public List<Map<String, Object>> categories() {
         return categoryRepository.findAllByStatusOrderBySortOrderAsc(1).stream()
                 .map(category -> Map.<String, Object>of("id", category.getId(), "name", category.getName()))
@@ -397,6 +449,22 @@ public class VideoService {
         tagRepository.updateUseCount(tagId, count);
     }
 
+    private void scheduleMediaProcessing(Long videoId) {
+        if (!mediaService.enabled()) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    mediaService.schedule(videoId);
+                }
+            });
+        } else {
+            mediaService.schedule(videoId);
+        }
+    }
+
     public void refreshTagUsage(Video video) {
         video.getTags().forEach(tag -> refreshUseCount(tag.getId()));
     }
@@ -445,6 +513,7 @@ public class VideoService {
         result.put("commentCount", video.getCommentCount());
         result.put("duration", video.getDuration());
         result.put("status", video.getStatus());
+        result.put("mediaStatus", video.getMediaStatus());
         result.put("createTime", video.getCreateTime());
         return result;
     }
@@ -453,6 +522,9 @@ public class VideoService {
         Map<String, Object> result = videoSummary(video);
         result.put("description", video.getDescription());
         result.put("videoUrl", video.getVideoUrl());
+        result.put("playUrl", video.getPlayUrl() == null ? video.getVideoUrl() : video.getPlayUrl());
+        result.put("mediaStatus", video.getMediaStatus());
+        result.put("mediaError", video.getMediaError());
         result.put("duration", video.getDuration());
         result.put("tags", tagViews(video));
         return result;

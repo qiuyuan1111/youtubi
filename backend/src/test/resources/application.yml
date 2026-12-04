@@ -24,3 +24,5 @@ app:
   seed-admin: true
   admin-username: admin
   admin-password: admin123
+  media:
+    enabled: false
