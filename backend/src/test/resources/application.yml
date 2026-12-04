@@ -1,0 +1,26 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:bilimini-test;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    open-in-view: false
+  h2:
+    console:
+      enabled: false
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 12MB
+
+app:
+  jwt-secret: test-secret-key-that-is-long-enough-for-hmac-sha-256
+  jwt-expiration-hours: 1
+  upload-dir: ./target/test-uploads
+  cors-allowed-origins: http://localhost:5173
+  seed-admin: true
+  admin-username: admin
+  admin-password: admin123
