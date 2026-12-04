@@ -99,14 +99,17 @@ public class InteractionService {
         comment.setContent(request.content().trim());
         boolean isReply = false;
         if (request.parentId() != null) {
-            VideoComment parent = commentRepository.findById(request.parentId())
+            VideoComment requestedParent = commentRepository.findById(request.parentId())
                     .orElseThrow(() -> new IllegalArgumentException("父评论不存在"));
-            if (!parent.getVideo().getId().equals(videoId)) {
+            if (!requestedParent.getVideo().getId().equals(videoId)) {
                 throw new IllegalArgumentException("父评论不属于当前视频");
             }
-            if (parent.getStatus() != 1) {
+            if (requestedParent.getStatus() != 1) {
                 throw new IllegalArgumentException("父评论已隐藏，无法回复");
             }
+            comment.setReplyToUser(requestedParent.getUser());
+            comment.setReplyToComment(requestedParent);
+            VideoComment parent = requestedParent;
             if (parent.getParent() != null) {
                 // 两级展示：对回复的回复统一挂到一级评论下
                 parent = parent.getParent();
@@ -122,7 +125,7 @@ public class InteractionService {
     }
 
     @Transactional
-    public void deleteComment(User user, Long videoId, Long commentId) {
+    public Map<String, Object> deleteComment(User user, Long videoId, Long commentId) {
         Video video = videoForUpdate(videoId);
         VideoComment target = commentRepository.findById(commentId)
                 .orElseThrow(() -> new NotFoundException("评论不存在"));
@@ -141,9 +144,11 @@ public class InteractionService {
         while (changed) {
             changed = false;
             for (VideoComment comment : comments) {
-                if (comment.getParent() != null
-                        && removedIds.contains(comment.getParent().getId())
-                        && removedIds.add(comment.getId())) {
+                boolean followsHiddenParent = comment.getParent() != null
+                        && removedIds.contains(comment.getParent().getId());
+                boolean repliesToHiddenComment = comment.getReplyToComment() != null
+                        && removedIds.contains(comment.getReplyToComment().getId());
+                if ((followsHiddenParent || repliesToHiddenComment) && removedIds.add(comment.getId())) {
                     changed = true;
                 }
             }
@@ -161,6 +166,13 @@ public class InteractionService {
             video.setCommentCount(Math.max(0, video.getCommentCount() - changedComments.size()));
             videoRepository.save(video);
         }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("commentCount", video.getCommentCount());
+        if (target.getParent() != null) {
+            result.put("replyCount",
+                    commentRepository.countByParentIdAndStatus(target.getParent().getId(), 1));
+        }
+        return result;
     }
 
     @Transactional(readOnly = true)
@@ -201,13 +213,13 @@ public class InteractionService {
 
     private void sendCommentNotifications(User actor, Video video, VideoComment comment, boolean isReply) {
         Long videoAuthorId = video.getUser().getId();
-        if (isReply && comment.getParent() != null) {
-            notify(comment.getParent().getUser().getId(), actor.getId(),
+        if (isReply && comment.getReplyToUser() != null) {
+            notify(comment.getReplyToUser().getId(), actor.getId(),
                     "REPLY", "VIDEO", video.getId(),
                     actor.getNickname() + " 回复了你的评论：" + comment.getContent());
         }
-        boolean repliedAuthorIsVideoAuthor = isReply && comment.getParent() != null
-                && comment.getParent().getUser().getId().equals(videoAuthorId);
+        boolean repliedAuthorIsVideoAuthor = isReply && comment.getReplyToUser() != null
+                && comment.getReplyToUser().getId().equals(videoAuthorId);
         if (!repliedAuthorIsVideoAuthor) {
             notify(videoAuthorId, actor.getId(),
                     "COMMENT", "VIDEO", video.getId(),
@@ -251,6 +263,9 @@ public class InteractionService {
         result.put("nickname", comment.getUser().getNickname());
         result.put("avatar", comment.getUser().getAvatar());
         result.put("parentId", comment.getParent() == null ? null : comment.getParent().getId());
+        result.put("replyToUserId", comment.getReplyToUser() == null ? null : comment.getReplyToUser().getId());
+        result.put("replyToNickname", comment.getReplyToUser() == null ? null : comment.getReplyToUser().getNickname());
+        result.put("replyToCommentId", comment.getReplyToComment() == null ? null : comment.getReplyToComment().getId());
         result.put("content", comment.getContent());
         result.put("replyCount", replyCount);
         result.put("createTime", comment.getCreateTime());

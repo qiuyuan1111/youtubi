@@ -60,15 +60,21 @@ CREATE TABLE video_comment (
     video_id BIGINT NOT NULL COMMENT '视频ID',
     user_id BIGINT NOT NULL COMMENT '评论用户ID',
     parent_id BIGINT DEFAULT NULL COMMENT '父评论ID，一级评论为空',
+    reply_to_user_id BIGINT DEFAULT NULL COMMENT '直接回复的用户ID',
+    reply_to_comment_id BIGINT DEFAULT NULL COMMENT '直接回复的评论ID',
     content VARCHAR(500) NOT NULL COMMENT '评论内容',
     status INT NOT NULL DEFAULT 1 COMMENT '0删除，1正常',
     create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_comment_video FOREIGN KEY (video_id) REFERENCES video(id) ON DELETE CASCADE,
     CONSTRAINT fk_comment_user FOREIGN KEY (user_id) REFERENCES sys_user(id) ON DELETE CASCADE,
     CONSTRAINT fk_comment_parent FOREIGN KEY (parent_id) REFERENCES video_comment(id) ON DELETE CASCADE,
+    CONSTRAINT fk_comment_reply_to_user FOREIGN KEY (reply_to_user_id) REFERENCES sys_user(id) ON DELETE SET NULL,
+    CONSTRAINT fk_comment_reply_to_comment FOREIGN KEY (reply_to_comment_id) REFERENCES video_comment(id) ON DELETE SET NULL,
     KEY idx_comment_video_time (video_id, create_time),
     KEY idx_comment_user (user_id),
-    KEY idx_comment_parent (parent_id)
+    KEY idx_comment_parent (parent_id),
+    KEY idx_comment_reply_to_user (reply_to_user_id),
+    KEY idx_comment_reply_to_comment (reply_to_comment_id)
 ) ENGINE=InnoDB COMMENT='视频评论表';
 
 CREATE TABLE video_like (

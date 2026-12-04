@@ -29,6 +29,14 @@ public class VideoComment {
     @JoinColumn(name = "parent_id")
     private VideoComment parent;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "reply_to_user_id")
+    private User replyToUser;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "reply_to_comment_id")
+    private VideoComment replyToComment;
+
     @Column(nullable = false, length = 500)
     private String content;
 

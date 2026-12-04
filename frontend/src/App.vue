@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from './api'
 import { auth, logout, updateUser } from './auth'
@@ -10,6 +10,10 @@ const search = ref(String(route.query.keyword || ''))
 const sidebarOpen = ref(true)
 const unreadCount = ref(0)
 let unreadTimer = null
+let sessionSyncGeneration = 0
+
+const followingRouteActive = computed(() => route.path === '/' && route.query.feed === 'following' && Boolean(auth.user))
+const homeRouteActive = computed(() => route.path === '/' && !followingRouteActive.value)
 
 watch(() => route.query.keyword, (keyword) => {
   search.value = String(keyword || '')
@@ -23,17 +27,21 @@ function submitSearch() {
   router.push({ path: '/', query: search.value.trim() ? { keyword: search.value.trim() } : {} })
 }
 
-async function refreshUnread() {
-  if (!auth.token) {
+async function refreshUnread(expectedToken = auth.token) {
+  if (!expectedToken || expectedToken !== auth.token) {
     unreadCount.value = 0
     return
   }
   try {
     const { data } = await api.get('/notifications/unread-count')
-    unreadCount.value = data.count
+    if (auth.token === expectedToken) unreadCount.value = data.count
   } catch {
-    unreadCount.value = 0
+    if (auth.token === expectedToken) unreadCount.value = 0
   }
+}
+
+function handleUnreadRefresh() {
+  refreshUnread()
 }
 
 function signOut() {
@@ -41,22 +49,43 @@ function signOut() {
   router.push('/')
 }
 
-onMounted(async () => {
-  window.addEventListener('bili-mini:unread-refresh', refreshUnread)
-  if (!auth.token) return
+function stopUnreadPolling() {
+  if (unreadTimer) {
+    clearInterval(unreadTimer)
+    unreadTimer = null
+  }
+}
+
+async function syncSessionAndPolling(token) {
+  const generation = ++sessionSyncGeneration
+  stopUnreadPolling()
+  if (!token) {
+    unreadCount.value = 0
+    return
+  }
   try {
     const { data } = await api.get('/users/me')
+    if (generation !== sessionSyncGeneration || auth.token !== token) return
     updateUser(data)
   } catch {
-    logout()
+    if (generation === sessionSyncGeneration && auth.token === token) logout()
+    return
   }
-  refreshUnread()
-  unreadTimer = setInterval(refreshUnread, 30000)
+  await refreshUnread(token)
+  if (generation !== sessionSyncGeneration || auth.token !== token) return
+  unreadTimer = setInterval(() => refreshUnread(token), 30000)
+}
+
+watch(() => auth.token, syncSessionAndPolling, { immediate: true })
+
+onMounted(() => {
+  window.addEventListener('bili-mini:unread-refresh', handleUnreadRefresh)
 })
 
 onUnmounted(() => {
-  if (unreadTimer) clearInterval(unreadTimer)
-  window.removeEventListener('bili-mini:unread-refresh', refreshUnread)
+  sessionSyncGeneration += 1
+  stopUnreadPolling()
+  window.removeEventListener('bili-mini:unread-refresh', handleUnreadRefresh)
 })
 </script>
 
@@ -102,9 +131,22 @@ onUnmounted(() => {
   <div class="app-shell" :class="{ 'sidebar-collapsed': !sidebarOpen }">
     <aside class="sidebar" aria-label="侧边导航">
       <nav class="side-nav">
-        <RouterLink to="/" class="side-link">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-8 9 8v9H7v-7h10v7" /></svg>
-          <span>首页</span>
+        <RouterLink to="/" custom v-slot="{ href, navigate }">
+          <a :href="href" class="side-link" :class="{ 'is-active': homeRouteActive }" :aria-current="homeRouteActive ? 'page' : undefined" @click="navigate">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-8 9 8v9H7v-7h10v7" /></svg>
+            <span>首页</span>
+          </a>
+        </RouterLink>
+        <RouterLink
+          v-if="auth.user"
+          :to="{ path: '/', query: { feed: 'following' } }"
+          custom
+          v-slot="{ href, navigate }"
+        >
+          <a :href="href" class="side-link" :class="{ 'is-active': followingRouteActive }" :aria-current="followingRouteActive ? 'page' : undefined" @click="navigate">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m10 9 5 3-5 3z" /></svg>
+            <span>关注</span>
+          </a>
         </RouterLink>
         <RouterLink to="/upload" class="side-link">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="14" height="14" rx="2" /><path d="m17 10 4-2v8l-4-2M10 9v6M7 12h6" /></svg>

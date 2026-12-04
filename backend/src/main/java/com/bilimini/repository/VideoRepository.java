@@ -29,6 +29,9 @@ public interface VideoRepository extends JpaRepository<Video, Long> {
     Page<Video> findByStatusAndCategoryId(Integer status, Long categoryId, Pageable pageable);
 
     @EntityGraph(attributePaths = {"user", "category"})
+    Page<Video> findDistinctByStatusAndTagsId(Integer status, Long tagId, Pageable pageable);
+
+    @EntityGraph(attributePaths = {"user", "category"})
     Page<Video> findByUserId(Long userId, Pageable pageable);
 
     @EntityGraph(attributePaths = {"user", "category"})
@@ -36,15 +39,22 @@ public interface VideoRepository extends JpaRepository<Video, Long> {
 
     @EntityGraph(attributePaths = {"user", "category"})
     @Query("""
-            select distinct v from Video v left join v.tags t
+            select v from Video v
             where v.status = 1
               and (:categoryId is null or v.category.id = :categoryId)
+              and (:tagId is null or exists (
+                    select 1 from VideoTag t where t member of v.tags and t.id = :tagId))
               and (lower(v.title) like :pattern
                 or lower(v.description) like :pattern
                 or lower(v.user.nickname) like :pattern
-                or (t.id is not null and t.status = 1 and lower(t.name) like :pattern))
+                or exists (
+                    select 1 from VideoTag t2
+                    where t2 member of v.tags and t2.status = 1 and lower(t2.name) like :pattern))
             """)
-    Page<Video> search(@Param("categoryId") Long categoryId, @Param("pattern") String pattern, Pageable pageable);
+    Page<Video> search(@Param("categoryId") Long categoryId,
+                       @Param("tagId") Long tagId,
+                       @Param("pattern") String pattern,
+                       Pageable pageable);
 
     @EntityGraph(attributePaths = {"user", "category"})
     @Query("""
@@ -54,7 +64,7 @@ public interface VideoRepository extends JpaRepository<Video, Long> {
             """)
     Page<Video> findFollowingFeed(@Param("userId") Long userId, Pageable pageable);
 
-    long countByTagsId(Long tagId);
+    long countByTagsIdAndStatus(Long tagId, Integer status);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select v from Video v where v.id = :id")

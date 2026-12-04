@@ -21,6 +21,8 @@ async function load(nextPage = 0) {
     page.value = data.page
     totalPages.value = data.totalPages
   } catch (exception) {
+    notifications.value = []
+    totalPages.value = 0
     error.value = errorMessage(exception)
   } finally {
     loading.value = false
@@ -83,7 +85,7 @@ onMounted(load)
 
     <p v-if="error" class="error">{{ error }}</p>
     <div v-if="loading" class="empty">正在加载……</div>
-    <div v-else-if="!notifications.length" class="empty">暂时没有新通知。</div>
+    <div v-else-if="!error && !notifications.length" class="empty">暂时没有新通知。</div>
 
     <div v-else class="notification-list">
       <button

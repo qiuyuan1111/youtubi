@@ -63,8 +63,8 @@ svg { display: block; }
 .app-content { min-height: calc(100vh - var(--header-height)); margin-left: var(--sidebar-width); transition: margin-left .18s ease; }
 .side-nav { padding-bottom: 12px; border-bottom: 1px solid #e5e5e5; }
 .side-link { height: 44px; padding: 0 13px; display: flex; align-items: center; gap: 24px; border-radius: 10px; font-size: .95rem; }
-.side-link:hover, .side-link.router-link-exact-active { background: #f2f2f2; }
-.side-link.router-link-exact-active { font-weight: 700; }
+.side-link:hover, .side-link.router-link-exact-active, .side-link.is-active { background: #f2f2f2; }
+.side-link.router-link-exact-active, .side-link.is-active { font-weight: 700; }
 .side-link svg { flex: 0 0 23px; width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 .sidebar-note { margin: 16px 12px; font-size: .9rem; line-height: 1.55; }
 .sidebar-note p { margin: 0 0 12px; }

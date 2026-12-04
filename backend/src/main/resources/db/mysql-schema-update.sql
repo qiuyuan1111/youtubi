@@ -17,6 +17,86 @@ PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+-- 两级回复保留直接回复对象，用于正确显示 @用户并发送通知。
+SET @reply_to_user_exists = (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'video_comment'
+      AND COLUMN_NAME = 'reply_to_user_id'
+);
+SET @ddl = IF(@reply_to_user_exists = 0,
+    'ALTER TABLE video_comment ADD COLUMN reply_to_user_id BIGINT DEFAULT NULL',
+    'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @reply_to_user_index_exists = (
+    SELECT COUNT(*) FROM information_schema.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'video_comment'
+      AND INDEX_NAME = 'idx_comment_reply_to_user'
+);
+SET @ddl = IF(@reply_to_user_index_exists = 0,
+    'ALTER TABLE video_comment ADD KEY idx_comment_reply_to_user (reply_to_user_id)',
+    'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @reply_to_user_fk_exists = (
+    SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS
+    WHERE CONSTRAINT_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'video_comment'
+      AND CONSTRAINT_NAME = 'fk_comment_reply_to_user'
+);
+SET @ddl = IF(@reply_to_user_fk_exists = 0,
+    'ALTER TABLE video_comment ADD CONSTRAINT fk_comment_reply_to_user FOREIGN KEY (reply_to_user_id) REFERENCES sys_user(id) ON DELETE SET NULL',
+    'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 记录回复的直接目标评论，用于隐藏/恢复时沿回复链级联。
+SET @reply_to_comment_exists = (
+    SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'video_comment'
+      AND COLUMN_NAME = 'reply_to_comment_id'
+);
+SET @ddl = IF(@reply_to_comment_exists = 0,
+    'ALTER TABLE video_comment ADD COLUMN reply_to_comment_id BIGINT DEFAULT NULL',
+    'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @reply_to_comment_index_exists = (
+    SELECT COUNT(*) FROM information_schema.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'video_comment'
+      AND INDEX_NAME = 'idx_comment_reply_to_comment'
+);
+SET @ddl = IF(@reply_to_comment_index_exists = 0,
+    'ALTER TABLE video_comment ADD KEY idx_comment_reply_to_comment (reply_to_comment_id)',
+    'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @reply_to_comment_fk_exists = (
+    SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS
+    WHERE CONSTRAINT_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'video_comment'
+      AND CONSTRAINT_NAME = 'fk_comment_reply_to_comment'
+);
+SET @ddl = IF(@reply_to_comment_fk_exists = 0,
+    'ALTER TABLE video_comment ADD CONSTRAINT fk_comment_reply_to_comment FOREIGN KEY (reply_to_comment_id) REFERENCES video_comment(id) ON DELETE SET NULL',
+    'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 -- 第二版社区功能：关注关系、站内通知、视频标签。
 CREATE TABLE IF NOT EXISTS user_follow (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,

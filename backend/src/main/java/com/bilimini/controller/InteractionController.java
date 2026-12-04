@@ -71,11 +71,10 @@ public class InteractionController {
     }
 
     @DeleteMapping("/comments/{commentId}")
-    public ResponseEntity<Void> deleteComment(
+    public Map<String, Object> deleteComment(
             @PathVariable Long videoId,
             @PathVariable Long commentId,
             @CurrentUser User user) {
-        interactionService.deleteComment(user, videoId, commentId);
-        return ResponseEntity.noContent().build();
+        return interactionService.deleteComment(user, videoId, commentId);
     }
 }

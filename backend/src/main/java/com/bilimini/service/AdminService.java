@@ -26,16 +26,19 @@ public class AdminService {
     private final VideoRepository videoRepository;
     private final VideoCommentRepository commentRepository;
     private final NotificationService notificationService;
+    private final VideoService videoService;
 
     public AdminService(
             UserRepository userRepository,
             VideoRepository videoRepository,
             VideoCommentRepository commentRepository,
-            NotificationService notificationService) {
+            NotificationService notificationService,
+            VideoService videoService) {
         this.userRepository = userRepository;
         this.videoRepository = videoRepository;
         this.commentRepository = commentRepository;
         this.notificationService = notificationService;
+        this.videoService = videoService;
     }
 
     @Transactional(readOnly = true)
@@ -94,6 +97,9 @@ public class AdminService {
         int previous = video.getStatus();
         video.setStatus(status);
         videoRepository.save(video);
+        if (previous != status && (previous == 1 || status == 1)) {
+            videoService.refreshTagUsage(video);
+        }
         if (previous != status && (status == 1 || status == 2)) {
             try {
                 String content = status == 1
@@ -124,6 +130,10 @@ public class AdminService {
             if (parent != null && parent.getStatus() != 1) {
                 throw new IllegalArgumentException("父评论已隐藏，请先恢复父评论");
             }
+            VideoComment replyTo = comment.getReplyToComment();
+            if (replyTo != null && replyTo.getStatus() != 1) {
+                throw new IllegalArgumentException("被回复的评论已隐藏，请先恢复它");
+            }
             comment.setStatus(1);
             video.setCommentCount(video.getCommentCount() + 1);
             commentRepository.save(comment);
@@ -138,9 +148,11 @@ public class AdminService {
         while (changed) {
             changed = false;
             for (VideoComment item : all) {
-                if (item.getParent() != null
-                        && removedIds.contains(item.getParent().getId())
-                        && removedIds.add(item.getId())) {
+                boolean followsHiddenParent = item.getParent() != null
+                        && removedIds.contains(item.getParent().getId());
+                boolean repliesToHiddenComment = item.getReplyToComment() != null
+                        && removedIds.contains(item.getReplyToComment().getId());
+                if ((followsHiddenParent || repliesToHiddenComment) && removedIds.add(item.getId())) {
                     changed = true;
                 }
             }

@@ -74,13 +74,19 @@ public class VideoService {
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<Map<String, Object>> list(String keyword, Long categoryId, String sort, int page, int size) {
+    public PageResponse<Map<String, Object>> list(
+            String keyword, Long categoryId, Long tagId, String sort, int page, int size) {
         PageRequest pageable = pageRequest(page, size, sortOf(sort));
         boolean hasKeyword = keyword != null && !keyword.isBlank();
+        if (tagId != null) {
+            requireActiveTag(tagId);
+        }
         Page<Video> result;
         if (hasKeyword) {
             String pattern = "%" + keyword.trim().toLowerCase(Locale.ROOT) + "%";
-            result = videoRepository.search(categoryId, pattern, pageable);
+            result = videoRepository.search(categoryId, tagId, pattern, pageable);
+        } else if (tagId != null) {
+            result = videoRepository.findDistinctByStatusAndTagsId(1, tagId, pageable);
         } else if (categoryId != null) {
             result = videoRepository.findByStatusAndCategoryId(1, categoryId, pageable);
         } else {
@@ -188,18 +194,35 @@ public class VideoService {
 
         String newTitle = request.title().trim();
         String newDescription = request.description() == null ? "" : request.description().trim();
+        Set<Long> previousAllTagIds = ids(video.getTags());
+        // 已禁用的标签不会展示，也不参与“是否修改”判断，避免误触发重审并丢失旧关联
+        Set<Long> previousTagIds = activeTagIds(video.getTags());
+        Set<VideoTag> newTags = request.tagIds() == null ? null : resolveTags(request.tagIds());
+        Set<Long> newTagIds = newTags == null ? previousTagIds : ids(newTags);
+        boolean tagsChanged = !previousTagIds.equals(newTagIds);
         boolean changed = !newTitle.equals(video.getTitle())
                 || !Objects.equals(video.getDescription(), newDescription)
-                || !category.getId().equals(video.getCategory().getId());
+                || !category.getId().equals(video.getCategory().getId())
+                || tagsChanged;
 
         video.setTitle(newTitle);
         video.setDescription(newDescription);
         video.setCategory(category);
+        if (newTags != null && tagsChanged) {
+            video.setTags(newTags);
+        }
+        boolean reviewReset = false;
         if (changed && !"ADMIN".equals(user.getRole()) && video.getStatus() == 1) {
             video.setStatus(0);
+            reviewReset = true;
             log.info("用户 {} 修改视频 {} 的内容，已重新进入审核", user.getId(), id);
         }
         videoRepository.save(video);
+        if (tagsChanged || reviewReset) {
+            Set<Long> refreshIds = new java.util.HashSet<>(previousAllTagIds);
+            refreshIds.addAll(newTagIds);
+            refreshIds.forEach(this::refreshUseCount);
+        }
         log.info("用户 {} 修改视频 {}", user.getId(), id);
         return fullView(video);
     }
@@ -211,13 +234,22 @@ public class VideoService {
         if (!isOwnerOrAdmin(video, user)) {
             throw new ForbiddenException("无权修改该视频标签");
         }
-        Set<Long> previousIds = new java.util.HashSet<>();
-        video.getTags().forEach(tag -> previousIds.add(tag.getId()));
+        Set<Long> previousAllIds = ids(video.getTags());
+        Set<Long> previousIds = activeTagIds(video.getTags());
         Set<VideoTag> tags = resolveTags(tagIds);
-        video.setTags(tags);
-        videoRepository.save(video);
-        previousIds.forEach(this::refreshUseCount);
-        tags.forEach(tag -> refreshUseCount(tag.getId()));
+        Set<Long> nextIds = ids(tags);
+        boolean changed = !previousIds.equals(nextIds);
+        if (changed) {
+            video.setTags(tags);
+            if (!"ADMIN".equals(user.getRole()) && video.getStatus() == 1) {
+                video.setStatus(0);
+                log.info("用户 {} 修改视频 {} 的标签，已重新进入审核", user.getId(), id);
+            }
+            videoRepository.save(video);
+            Set<Long> refreshIds = new java.util.HashSet<>(previousAllIds);
+            refreshIds.addAll(nextIds);
+            refreshIds.forEach(this::refreshUseCount);
+        }
         return fullView(video);
     }
 
@@ -239,6 +271,7 @@ public class VideoService {
         Set<Long> tagIds = new java.util.HashSet<>();
         video.getTags().forEach(tag -> tagIds.add(tag.getId()));
 
+        commentRepository.detachReplyTargets(id);
         commentRepository.detachReplies(id);
         commentRepository.deleteByVideoId(id);
         likeRepository.deleteByVideoId(id);
@@ -330,19 +363,42 @@ public class VideoService {
         if (tagIds == null || tagIds.isEmpty()) {
             return new LinkedHashSet<>();
         }
-        if (tagIds.size() > MAX_TAGS) {
+        List<Long> distinctIds = tagIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (distinctIds.isEmpty()) {
+            return new LinkedHashSet<>();
+        }
+        if (distinctIds.size() > MAX_TAGS) {
             throw new IllegalArgumentException("每个视频最多选择" + MAX_TAGS + "个标签");
         }
-        List<VideoTag> tags = tagRepository.findAllByIdInAndStatus(tagIds, 1);
-        if (tags.size() != tagIds.size()) {
+        List<VideoTag> tags = tagRepository.findAllByIdInAndStatus(distinctIds, 1);
+        if (tags.size() != distinctIds.size()) {
             throw new IllegalArgumentException("包含不存在或已禁用的标签");
         }
         return new LinkedHashSet<>(tags);
     }
 
+    private void requireActiveTag(Long tagId) {
+        if (tagRepository.findById(tagId).filter(tag -> tag.getStatus() == 1).isEmpty()) {
+            throw new IllegalArgumentException("视频标签不存在或已禁用");
+        }
+    }
+
+    private Set<Long> ids(Set<VideoTag> tags) {
+        return tags.stream().map(VideoTag::getId).collect(java.util.stream.Collectors.toSet());
+    }
+
+    private Set<Long> activeTagIds(Set<VideoTag> tags) {
+        return tags.stream().filter(tag -> tag.getStatus() == 1).map(VideoTag::getId)
+                .collect(java.util.stream.Collectors.toSet());
+    }
+
     private void refreshUseCount(Long tagId) {
-        Long count = videoRepository.countByTagsId(tagId);
+        Long count = videoRepository.countByTagsIdAndStatus(tagId, 1);
         tagRepository.updateUseCount(tagId, count);
+    }
+
+    public void refreshTagUsage(Video video) {
+        video.getTags().forEach(tag -> refreshUseCount(tag.getId()));
     }
 
     private void validateTitle(String title) {

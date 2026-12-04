@@ -44,10 +44,11 @@ public class VideoController {
     public PageResponse<Map<String, Object>> list(
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) Long categoryId,
+            @RequestParam(required = false) Long tagId,
             @RequestParam(defaultValue = "latest") String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "12") int size) {
-        return videoService.list(keyword, categoryId, sort, page, size);
+        return videoService.list(keyword, categoryId, tagId, sort, page, size);
     }
 
     @GetMapping("/videos/{id}")

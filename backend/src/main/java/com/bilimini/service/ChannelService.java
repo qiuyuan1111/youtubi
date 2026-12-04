@@ -8,6 +8,7 @@ import com.bilimini.entity.Video;
 import com.bilimini.repository.UserFollowRepository;
 import com.bilimini.repository.UserRepository;
 import com.bilimini.repository.VideoRepository;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -25,18 +26,21 @@ public class ChannelService {
     private final VideoRepository videoRepository;
     private final VideoService videoService;
     private final NotificationService notificationService;
+    private final FollowWriter followWriter;
 
     public ChannelService(
             UserRepository userRepository,
             UserFollowRepository followRepository,
             VideoRepository videoRepository,
             VideoService videoService,
-            NotificationService notificationService) {
+            NotificationService notificationService,
+            FollowWriter followWriter) {
         this.userRepository = userRepository;
         this.followRepository = followRepository;
         this.videoRepository = videoRepository;
         this.videoService = videoService;
         this.notificationService = notificationService;
+        this.followWriter = followWriter;
     }
 
     @Transactional(readOnly = true)
@@ -73,26 +77,37 @@ public class ChannelService {
         if (follower.getId().equals(followedId)) {
             throw new IllegalArgumentException("不能关注自己");
         }
-        User followed = requireUser(followedId);
+        requireUser(followedId);
         var existing = followRepository.findByFollowerIdAndFollowedId(follower.getId(), followedId);
         boolean following;
+        long followerCount;
         if (existing.isPresent()) {
             followRepository.delete(existing.get());
+            followRepository.flush();
             following = false;
+            followerCount = followRepository.countByFollowedId(followedId);
         } else {
-            UserFollow follow = new UserFollow();
-            follow.setFollower(follower);
-            follow.setFollowed(followed);
-            followRepository.save(follow);
-            following = true;
+            boolean created;
             try {
-                notificationService.create(followedId, follower.getId(),
-                        "FOLLOW", "USER", follower.getId(), follower.getNickname() + " 关注了你");
-            } catch (RuntimeException ignored) {
-                // 通知创建失败不影响关注本身
+                FollowWriter.FollowResult result = followWriter.createIfAbsent(follower.getId(), followedId);
+                created = result.created();
+                followerCount = result.followerCount();
+            } catch (DataIntegrityViolationException exception) {
+                // 并发重复关注：另一请求已经写入，唯一键冲突按已关注处理
+                created = false;
+                followerCount = followWriter.countFollowers(followedId);
+            }
+            following = true;
+            if (created) {
+                try {
+                    notificationService.create(followedId, follower.getId(),
+                            "FOLLOW", "USER", follower.getId(), follower.getNickname() + " 关注了你");
+                } catch (RuntimeException ignored) {
+                    // 通知创建失败不影响关注本身
+                }
             }
         }
-        return Map.of("following", following, "followerCount", followRepository.countByFollowedId(followedId));
+        return Map.of("following", following, "followerCount", followerCount);
     }
 
     @Transactional(readOnly = true)

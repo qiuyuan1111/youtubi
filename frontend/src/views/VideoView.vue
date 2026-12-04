@@ -61,6 +61,15 @@ function decorate(comment) {
   }
 }
 
+function decorateReply(reply) {
+  return {
+    ...reply,
+    showReplyBox: false,
+    replyText: '',
+    replyBusy: false
+  }
+}
+
 function applyComments(data) {
   comments.value = data.content.map(decorate)
   commentsPage.value = data.page
@@ -84,7 +93,8 @@ async function loadReplies(comment, page, append = false) {
     const { data } = await api.get(`/videos/${video.value.id}/comments/${comment.id}/replies`, {
       params: { page, size: 10 }
     })
-    comment.replies = append ? comment.replies.concat(data.content) : data.content
+    const incoming = data.content.map(decorateReply)
+    comment.replies = append ? comment.replies.concat(incoming) : incoming
     comment.repliesPage = data.page
     comment.repliesTotalPages = data.totalPages
     comment.repliesLoaded = true
@@ -160,21 +170,22 @@ async function addComment() {
   }
 }
 
-async function submitReply(comment) {
-  if (!comment.replyText.trim() || comment.replyBusy) return
-  comment.replyBusy = true
+async function submitReply(comment, target = comment) {
+  if (!target.replyText.trim() || target.replyBusy) return
+  target.replyBusy = true
   actionError.value = ''
   try {
     const { data } = await api.post(`/videos/${video.value.id}/comments`, {
-      content: comment.replyText.trim(),
-      parentId: comment.id
+      content: target.replyText.trim(),
+      parentId: target.id
     })
-    comment.replyText = ''
+    target.replyText = ''
+    target.showReplyBox = false
     comment.replyCount = (comment.replyCount || 0) + 1
     if (video.value) video.value.commentCount += 1
     if (comment.repliesExpanded) {
       if (comment.replies.length >= comment.replyCount - 1) {
-        comment.replies.push(data)
+        comment.replies.push(decorateReply(data))
       } else {
         // 已展开但只加载了部分回复：重新拉取全部已加载页，保证新回复出现且顺序正确
         const end = Math.max(comment.repliesPage, comment.repliesTotalPages - 1)
@@ -190,7 +201,7 @@ async function submitReply(comment) {
   } catch (exception) {
     actionError.value = errorMessage(exception)
   } finally {
-    comment.replyBusy = false
+    target.replyBusy = false
   }
 }
 
@@ -198,7 +209,10 @@ async function removeComment(comment) {
   if (!confirm('删除后该评论及其所有回复都会被隐藏，确认删除吗？')) return
   actionError.value = ''
   try {
-    await api.delete(`/videos/${route.params.id}/comments/${comment.id}`)
+    const { data } = await api.delete(`/videos/${route.params.id}/comments/${comment.id}`)
+    if (video.value && typeof data?.commentCount === 'number') {
+      video.value.commentCount = data.commentCount
+    }
     const nextPage = comments.value.length === 1 && commentsPage.value > 0
       ? commentsPage.value - 1
       : commentsPage.value
@@ -208,14 +222,38 @@ async function removeComment(comment) {
   }
 }
 
+function hiddenReplyIds(replies, rootId) {
+  const ids = new Set([rootId])
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const reply of replies) {
+      if (!ids.has(reply.id) && reply.replyToCommentId && ids.has(reply.replyToCommentId)) {
+        ids.add(reply.id)
+        changed = true
+      }
+    }
+  }
+  return ids
+}
+
 async function removeReply(comment, reply) {
-  if (!confirm('确认删除这条回复吗？')) return
+  if (!confirm('删除后该回复及其下级回复都会被隐藏，确认删除吗？')) return
   actionError.value = ''
   try {
-    await api.delete(`/videos/${route.params.id}/comments/${reply.id}`)
-    comment.replies = comment.replies.filter(item => item.id !== reply.id)
-    comment.replyCount = Math.max(0, (comment.replyCount || 1) - 1)
-    if (video.value) video.value.commentCount = Math.max(0, video.value.commentCount - 1)
+    const { data } = await api.delete(`/videos/${route.params.id}/comments/${reply.id}`)
+    if (video.value && typeof data?.commentCount === 'number') {
+      video.value.commentCount = data.commentCount
+    }
+    if (typeof data?.replyCount === 'number') {
+      comment.replyCount = data.replyCount
+    }
+    const hidden = hiddenReplyIds(comment.replies, reply.id)
+    comment.replies = comment.replies.filter(item => !hidden.has(item.id))
+    if (comment.repliesExpanded && comment.replies.length === 0) {
+      // 当前页被删空：回退到上一页；首页也可能因后续回复前移而需要重载
+      await loadReplies(comment, comment.repliesPage > 0 ? comment.repliesPage - 1 : 0)
+    }
   } catch (exception) {
     actionError.value = errorMessage(exception)
   }
@@ -273,7 +311,7 @@ onUnmounted(rememberProgress)
         </div>
 
         <div v-if="video.tags && video.tags.length" class="tag-row" aria-label="视频标签">
-          <span v-for="tag in video.tags" :key="tag.id" class="tag-chip">{{ tag.name }}</span>
+          <RouterLink v-for="tag in video.tags" :key="tag.id" class="tag-chip" :to="{ path: '/', query: { tagId: tag.id } }">#{{ tag.name }}</RouterLink>
         </div>
 
         <div class="actions">
@@ -351,8 +389,25 @@ onUnmounted(rememberProgress)
                       <p>{{ reply.content }}</p>
                       <div class="comment-footer">
                         <time>{{ formatTime(reply.createTime) }}</time>
+                        <button
+                          v-if="auth.user && video.status === 1"
+                          class="link-button"
+                          type="button"
+                          @click="reply.showReplyBox = !reply.showReplyBox"
+                        >回复</button>
                         <button v-if="canDeleteComment(reply)" class="link-button danger" type="button" @click="removeReply(comment, reply)">删除</button>
                       </div>
+                      <span v-if="reply.replyToNickname && reply.replyToUserId !== comment.userId" class="reply-target">
+                        回复 @{{ reply.replyToNickname }}
+                      </span>
+                      <form v-if="reply.showReplyBox" class="reply-box nested" @submit.prevent="submitReply(comment, reply)">
+                        <input
+                          v-model="reply.replyText"
+                          maxlength="500"
+                          :placeholder="`回复 @${reply.nickname}`"
+                        />
+                        <button class="secondary-button" type="submit" :disabled="reply.replyBusy || !reply.replyText.trim()">发布</button>
+                      </form>
                     </div>
                   </article>
                   <div class="reply-actions">
@@ -409,12 +464,15 @@ onUnmounted(rememberProgress)
 .link-button.expand { color: #065fd4; font-weight: 700; }
 .tag-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .tag-chip { padding: 4px 12px; border-radius: 999px; background: #f2f3f5; color: #61666d; font-size: .82rem; }
+.tag-chip:hover { color: #c42d56; background: #fff0f5; }
 .author-link { color: #fb7299; font-weight: 800; }
 .comment-author { color: #61666d; font-weight: 700; }
 .comment-author:hover { color: #fb7299; }
 a.avatar, a.avatar.small { text-decoration: none; }
 .reply-box { display: flex; gap: 10px; margin-top: 10px; }
 .reply-box input { flex: 1; padding: 9px 12px; border: 1px solid #d8dadd; border-radius: 9px; }
+.reply-box.nested { margin-top: 8px; }
+.reply-target { display: inline-block; margin-top: 2px; color: #9499a0; font-size: .82rem; }
 .replies { margin-top: 12px; padding-left: 12px; border-left: 2px solid #eceef1; }
 .reply-item { display: flex; gap: 10px; padding: 10px 0; }
 .reply-body { min-width: 0; flex: 1; }

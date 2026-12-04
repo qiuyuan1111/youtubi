@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import api, { errorMessage } from '../api'
+import TagPicker from '../components/TagPicker.vue'
 
 const router = useRouter()
 const categories = ref([])
@@ -53,18 +54,6 @@ onMounted(async () => {
     error.value = errorMessage(exception)
   }
 })
-
-function toggleTag(tag) {
-  error.value = ''
-  const index = selectedTags.value.indexOf(tag.id)
-  if (index >= 0) {
-    selectedTags.value.splice(index, 1)
-  } else if (selectedTags.value.length >= 5) {
-    error.value = '最多选择 5 个标签'
-  } else {
-    selectedTags.value.push(tag.id)
-  }
-}
 
 function selectVideo(event) {
   videoFile.value = event.target.files[0] || null
@@ -131,17 +120,7 @@ async function submit() {
         <textarea id="description" v-model.trim="description" maxlength="2000" placeholder="介绍一下视频内容"></textarea>
       </div>
       <div class="field">
-        <label>标签（可选，最多 5 个）</label>
-        <div class="tag-select">
-          <button
-            v-for="tag in tags"
-            :key="tag.id"
-            type="button"
-            class="chip"
-            :class="{ active: selectedTags.includes(tag.id) }"
-            @click="toggleTag(tag)"
-          >{{ tag.name }}</button>
-        </div>
+        <TagPicker v-model="selectedTags" :tags="tags" label="标签（可选）" />
       </div>
       <div class="field">
         <label for="video">视频文件</label>
@@ -166,5 +145,4 @@ async function submit() {
 <style scoped>
 .upload-card { width: min(720px, calc(100% - 40px)); }
 .upload-progress { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; color: #606060; font-size: .85rem; }
-.tag-select { display: flex; flex-wrap: wrap; gap: 8px; }
 </style>

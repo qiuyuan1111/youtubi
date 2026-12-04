@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api, { errorMessage } from '../api'
 import { auth } from '../auth'
@@ -7,6 +7,7 @@ import { auth } from '../auth'
 const route = useRoute()
 const router = useRouter()
 const categories = ref([])
+const tags = ref([])
 const videos = ref([])
 const loading = ref(false)
 const error = ref('')
@@ -15,21 +16,31 @@ const totalPages = ref(0)
 const totalElements = ref(0)
 
 const followingFeed = () => route.query.feed === 'following' && Boolean(auth.user)
+const activeTag = computed(() => tags.value.find(tag => String(tag.id) === String(route.query.tagId)))
 
 async function loadCategories() {
   const { data } = await api.get('/categories')
   categories.value = data
 }
 
+async function loadTags() {
+  const { data } = await api.get('/tags')
+  tags.value = data
+}
+
 async function loadVideos() {
   loading.value = true
   error.value = ''
   try {
-    const params = {
+    const params = followingFeed() ? {
+      page: page.value,
+      size: 12
+    } : {
       page: page.value,
       size: 12,
       keyword: route.query.keyword || undefined,
       categoryId: route.query.categoryId || undefined,
+      tagId: route.query.tagId || undefined,
       sort: route.query.sort || 'latest'
     }
     const url = followingFeed() ? '/feed/following' : '/videos'
@@ -38,15 +49,28 @@ async function loadVideos() {
     totalPages.value = data.totalPages
     totalElements.value = data.totalElements
   } catch (exception) {
+    videos.value = []
+    totalPages.value = 0
+    totalElements.value = 0
     error.value = errorMessage(exception)
   } finally {
     loading.value = false
   }
 }
 
+function chooseTag(tagId) {
+  page.value = 0
+  const query = { ...route.query }
+  delete query.feed
+  if (tagId) query.tagId = tagId
+  else delete query.tagId
+  router.push({ path: '/', query })
+}
+
 function chooseCategory(categoryId) {
   page.value = 0
   const query = { ...route.query }
+  delete query.feed
   if (categoryId) query.categoryId = categoryId
   else delete query.categoryId
   router.push({ path: '/', query })
@@ -55,16 +79,9 @@ function chooseCategory(categoryId) {
 function chooseSort(sort) {
   page.value = 0
   const query = { ...route.query }
+  delete query.feed
   if (sort === 'latest') delete query.sort
   else query.sort = sort
-  router.push({ path: '/', query })
-}
-
-function chooseFeed(feed) {
-  page.value = 0
-  const query = { ...route.query }
-  if (feed === 'following') query.feed = 'following'
-  else delete query.feed
   router.push({ path: '/', query })
 }
 
@@ -88,9 +105,20 @@ watch(() => route.query, () => {
   loadVideos()
 }, { deep: true })
 
+watch(
+  () => [route.query.feed, Boolean(auth.user)],
+  ([feed, signedIn]) => {
+    if (feed !== 'following' || signedIn) return
+    const query = { ...route.query }
+    delete query.feed
+    router.replace({ path: '/', query })
+  },
+  { immediate: true }
+)
+
 onMounted(async () => {
   try {
-    await Promise.all([loadCategories(), loadVideos()])
+    await Promise.all([loadCategories(), loadTags(), loadVideos()])
   } catch (exception) {
     error.value = errorMessage(exception)
   }
@@ -110,19 +138,27 @@ onMounted(async () => {
       >{{ category.name }}</button>
     </div>
 
+    <div v-if="!followingFeed()" class="tag-filter-strip" aria-label="视频标签">
+      <span class="filter-label">标签</span>
+      <button class="tag-filter" :class="{ active: !route.query.tagId }" @click="chooseTag(null)">全部</button>
+      <button
+        v-for="tag in tags"
+        :key="tag.id"
+        class="tag-filter"
+        :class="{ active: String(tag.id) === String(route.query.tagId) }"
+        @click="chooseTag(tag.id)"
+      >#{{ tag.name }}</button>
+    </div>
+
     <section class="feed">
       <div class="feed-heading">
         <div>
-          <h1>{{ route.query.keyword ? `“${route.query.keyword}”的搜索结果` : followingFeed() ? '关注动态' : '推荐' }}</h1>
+          <h1>{{ followingFeed() ? '关注动态' : route.query.keyword ? `“${route.query.keyword}”的搜索结果` : activeTag ? `#${activeTag.name}` : route.query.sort === 'views' ? '最多播放' : '最新发布' }}</h1>
           <p v-if="route.query.keyword">为你找到 {{ totalElements }} 个相关视频</p>
         </div>
-        <div class="sort-tabs" aria-label="信息流与排序方式">
-          <button :class="{ active: !followingFeed() }" @click="chooseFeed('all')">推荐</button>
-          <button v-if="auth.user" :class="{ active: followingFeed() }" @click="chooseFeed('following')">关注</button>
-          <template v-if="!followingFeed()">
-            <button :class="{ active: !route.query.sort || route.query.sort === 'latest' }" @click="chooseSort('latest')">最新发布</button>
-            <button :class="{ active: route.query.sort === 'views' }" @click="chooseSort('views')">最多播放</button>
-          </template>
+        <div v-if="!followingFeed()" class="sort-tabs" aria-label="视频排序方式">
+          <button :class="{ active: !route.query.sort || route.query.sort === 'latest' }" @click="chooseSort('latest')">最新发布</button>
+          <button :class="{ active: route.query.sort === 'views' }" @click="chooseSort('views')">最多播放</button>
         </div>
       </div>
 
@@ -145,9 +181,9 @@ onMounted(async () => {
         <div class="empty-illustration" aria-hidden="true">
           <svg viewBox="0 0 96 96"><rect x="15" y="22" width="66" height="48" rx="8" /><path d="m43 38 18 10-18 10zM32 78h32" /></svg>
         </div>
-        <h2>{{ route.query.keyword ? '没有找到相关视频' : '这里还没有视频' }}</h2>
-        <p>{{ route.query.keyword ? '换一个关键词试试看。' : '发布第一个视频，让首页丰富起来。' }}</p>
-        <RouterLink v-if="!route.query.keyword" class="primary-button" to="/upload">发布视频</RouterLink>
+        <h2>{{ followingFeed() ? '暂时没有关注动态' : route.query.keyword ? '没有找到相关视频' : '这里还没有视频' }}</h2>
+        <p>{{ followingFeed() ? '关注感兴趣的创作者后，他们的新视频会出现在这里。' : route.query.keyword ? '换一个关键词试试看。' : '发布第一个视频，让首页丰富起来。' }}</p>
+        <RouterLink v-if="!followingFeed() && !route.query.keyword" class="primary-button" to="/upload">发布视频</RouterLink>
       </div>
 
       <div v-else class="video-grid">
@@ -188,4 +224,11 @@ onMounted(async () => {
 .sort-tabs { display: flex; gap: 8px; flex: 0 0 auto; }
 .sort-tabs button { min-height: 34px; padding: 0 14px; border: 0; border-radius: 17px; background: #f2f2f2; color: #606060; font-size: .85rem; font-weight: 650; }
 .sort-tabs button.active { color: #fff; background: #0f0f0f; }
+.tag-filter-strip { min-height: 48px; padding: 6px 24px 8px; display: flex; align-items: center; gap: 8px; overflow-x: auto; scrollbar-width: none; border-top: 1px solid #f0f0f0; background: #fff; }
+.tag-filter-strip::-webkit-scrollbar { display: none; }
+.filter-label { flex: 0 0 auto; color: #757575; font-size: .86rem; font-weight: 700; }
+.tag-filter { flex: 0 0 auto; min-height: 32px; padding: 0 11px; border: 1px solid transparent; border-radius: 16px; color: #606060; background: #f5f5f5; font-size: .84rem; }
+.tag-filter:hover { background: #e9e9e9; }
+.tag-filter.active { border-color: #fb7299; color: #c42d56; background: #fff0f5; font-weight: 700; }
+@media (max-width: 640px) { .tag-filter-strip { padding-inline: 12px; } }
 </style>
