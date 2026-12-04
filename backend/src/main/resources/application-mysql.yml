@@ -8,6 +8,10 @@ spring:
     hibernate:
       ddl-auto: validate
     database-platform: org.hibernate.dialect.MySQLDialect
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/mysql-schema-update.sql
   h2:
     console:
       enabled: false

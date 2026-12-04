@@ -146,6 +146,8 @@ mvn spring-boot:run "-Dspring-boot.run.profiles=mysql"
 
 默认连接信息为 `localhost:3307/bili_mini`、用户 `bilimini`、密码 `bilimini_dev`。项目使用 3307 是为了避开电脑上可能已经安装并占用 3306 的 MySQL 服务。也可以通过 `DB_URL`、`DB_USERNAME` 和 `DB_PASSWORD` 环境变量覆盖。
 
+Docker 初始化脚本（`database/bili_mini.sql`）只会在创建全新数据卷时执行。对于已存在的数据卷，后端启动时会执行幂等的增量迁移脚本 `backend/src/main/resources/db/mysql-schema-update.sql`（例如补齐 `sys_user.token_version`），无需手动改库；若后续版本新增字段，继续在该脚本中追加即可。
+
 如果出现 `Access denied for user 'bilimini'@'localhost'`，先执行 `docker compose ps`。如果提示无法连接 Docker API，说明 Docker Desktop 尚未启动；如果容器正常但仍认证失败，检查 `.env` 中的密码是否与首次创建数据卷时使用的密码一致。
 
 ## 构建与部署
