@@ -2,8 +2,10 @@ package com.bilimini.config;
 
 import com.bilimini.entity.User;
 import com.bilimini.entity.VideoCategory;
+import com.bilimini.entity.VideoTag;
 import com.bilimini.repository.UserRepository;
 import com.bilimini.repository.VideoCategoryRepository;
+import com.bilimini.repository.VideoTagRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,6 +21,7 @@ public class DataInitializer implements CommandLineRunner {
 
     private final VideoCategoryRepository categoryRepository;
     private final UserRepository userRepository;
+    private final VideoTagRepository tagRepository;
     private final BCryptPasswordEncoder passwordEncoder;
 
     @Value("${app.seed-admin:true}")
@@ -32,15 +35,18 @@ public class DataInitializer implements CommandLineRunner {
 
     public DataInitializer(VideoCategoryRepository categoryRepository,
                            UserRepository userRepository,
+                           VideoTagRepository tagRepository,
                            BCryptPasswordEncoder passwordEncoder) {
         this.categoryRepository = categoryRepository;
         this.userRepository = userRepository;
+        this.tagRepository = tagRepository;
         this.passwordEncoder = passwordEncoder;
     }
 
     @Override
     public void run(String... args) {
         seedCategories();
+        seedTags();
         seedAdmin();
     }
 
@@ -55,6 +61,20 @@ public class DataInitializer implements CommandLineRunner {
             category.setSortOrder(i + 1);
             category.setStatus(1);
             categoryRepository.save(category);
+        }
+    }
+
+    private void seedTags() {
+        if (tagRepository.count() > 0) {
+            return;
+        }
+        List<String> names = List.of("教程", "搞笑", "原创", "翻唱", "实况", "攻略",
+                "评测", "日常", "Vlog", "知识分享", "动漫", "短片");
+        for (String name : names) {
+            VideoTag tag = new VideoTag();
+            tag.setName(name);
+            tag.setStatus(1);
+            tagRepository.save(tag);
         }
     }
 

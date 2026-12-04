@@ -3,6 +3,7 @@ package com.bilimini.controller;
 import com.bilimini.config.CurrentUser;
 import com.bilimini.dto.PageResponse;
 import com.bilimini.dto.ProgressRequest;
+import com.bilimini.dto.UpdateTagsRequest;
 import com.bilimini.dto.UpdateVideoRequest;
 import com.bilimini.entity.User;
 import com.bilimini.service.VideoService;
@@ -62,10 +63,11 @@ public class VideoController {
             @RequestParam String title,
             @RequestParam(required = false) String description,
             @RequestParam Long categoryId,
+            @RequestParam(required = false) String tagIds,
             @RequestPart("video") MultipartFile video,
             @RequestPart(value = "cover", required = false) MultipartFile cover) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(videoService.upload(user, title, description, categoryId, video, cover));
+                .body(videoService.upload(user, title, description, categoryId, tagIds, video, cover));
     }
 
     @PutMapping("/videos/{id}")
@@ -74,6 +76,14 @@ public class VideoController {
             @CurrentUser User user,
             @Valid @RequestBody UpdateVideoRequest request) {
         return videoService.update(id, user, request);
+    }
+
+    @PutMapping("/videos/{id}/tags")
+    public Map<String, Object> updateTags(
+            @PathVariable Long id,
+            @CurrentUser User user,
+            @Valid @RequestBody UpdateTagsRequest request) {
+        return videoService.updateTags(id, user, request.tagIds());
     }
 
     @DeleteMapping("/videos/{id}")

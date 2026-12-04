@@ -25,14 +25,17 @@ public class AdminService {
     private final UserRepository userRepository;
     private final VideoRepository videoRepository;
     private final VideoCommentRepository commentRepository;
+    private final NotificationService notificationService;
 
     public AdminService(
             UserRepository userRepository,
             VideoRepository videoRepository,
-            VideoCommentRepository commentRepository) {
+            VideoCommentRepository commentRepository,
+            NotificationService notificationService) {
         this.userRepository = userRepository;
         this.videoRepository = videoRepository;
         this.commentRepository = commentRepository;
+        this.notificationService = notificationService;
     }
 
     @Transactional(readOnly = true)
@@ -82,14 +85,26 @@ public class AdminService {
     }
 
     @Transactional
-    public void changeVideoStatus(Long id, int status) {
+    public void changeVideoStatus(Long id, int status, User administrator) {
         if (status < 0 || status > 2) {
             throw new IllegalArgumentException("视频状态只能是0、1或2");
         }
         Video video = videoRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new NotFoundException("视频不存在"));
+        int previous = video.getStatus();
         video.setStatus(status);
         videoRepository.save(video);
+        if (previous != status && (status == 1 || status == 2)) {
+            try {
+                String content = status == 1
+                        ? "你的视频《" + video.getTitle() + "》已通过审核"
+                        : "你的视频《" + video.getTitle() + "》已被管理员下架";
+                notificationService.create(video.getUser().getId(), administrator.getId(),
+                        "REVIEW", "VIDEO", id, content);
+            } catch (RuntimeException ignored) {
+                // 通知创建失败不影响审核操作
+            }
+        }
     }
 
     @Transactional

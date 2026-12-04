@@ -51,6 +51,16 @@ public class InteractionController {
         return interactionService.comments(videoId, page, size, viewer);
     }
 
+    @GetMapping("/comments/{commentId}/replies")
+    public PageResponse<Map<String, Object>> replies(
+            @PathVariable Long videoId,
+            @PathVariable Long commentId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size,
+            @CurrentUser(required = false) User viewer) {
+        return interactionService.replies(videoId, commentId, page, size, viewer);
+    }
+
     @PostMapping("/comments")
     public ResponseEntity<Map<String, Object>> addComment(
             @PathVariable Long videoId,

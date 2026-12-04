@@ -6,6 +6,8 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.LocalDateTime;
+import java.util.HashSet;
+import java.util.Set;
 
 @Getter
 @Setter
@@ -41,6 +43,12 @@ public class Video {
     private Long favoriteCount = 0L;
     private Long commentCount = 0L;
     private Integer status = 1;
+
+    @ManyToMany(fetch = FetchType.LAZY)
+    @JoinTable(name = "video_tag_relation",
+            joinColumns = @JoinColumn(name = "video_id"),
+            inverseJoinColumns = @JoinColumn(name = "tag_id"))
+    private Set<VideoTag> tags = new HashSet<>();
 
     @Column(nullable = false, updatable = false)
     private LocalDateTime createTime;

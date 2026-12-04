@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api from './api'
 import { auth, logout, updateUser } from './auth'
@@ -8,13 +8,32 @@ const route = useRoute()
 const router = useRouter()
 const search = ref(String(route.query.keyword || ''))
 const sidebarOpen = ref(true)
+const unreadCount = ref(0)
+let unreadTimer = null
 
 watch(() => route.query.keyword, (keyword) => {
   search.value = String(keyword || '')
 })
 
+watch(() => route.path, () => {
+  refreshUnread()
+})
+
 function submitSearch() {
   router.push({ path: '/', query: search.value.trim() ? { keyword: search.value.trim() } : {} })
+}
+
+async function refreshUnread() {
+  if (!auth.token) {
+    unreadCount.value = 0
+    return
+  }
+  try {
+    const { data } = await api.get('/notifications/unread-count')
+    unreadCount.value = data.count
+  } catch {
+    unreadCount.value = 0
+  }
 }
 
 function signOut() {
@@ -23,6 +42,7 @@ function signOut() {
 }
 
 onMounted(async () => {
+  window.addEventListener('bili-mini:unread-refresh', refreshUnread)
   if (!auth.token) return
   try {
     const { data } = await api.get('/users/me')
@@ -30,6 +50,13 @@ onMounted(async () => {
   } catch {
     logout()
   }
+  refreshUnread()
+  unreadTimer = setInterval(refreshUnread, 30000)
+})
+
+onUnmounted(() => {
+  if (unreadTimer) clearInterval(unreadTimer)
+  window.removeEventListener('bili-mini:unread-refresh', refreshUnread)
 })
 </script>
 
@@ -53,6 +80,10 @@ onMounted(async () => {
     </form>
 
     <nav class="nav-actions" aria-label="账户导航">
+      <RouterLink v-if="auth.user" class="icon-button bell-button" to="/notifications" aria-label="通知中心">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 4.5 1.6 5.6 2.2 6H3.8C4.4 14.6 6 13.5 6 9" /><path d="M10 19.5a2.3 2.3 0 0 0 4 0" /></svg>
+        <span v-if="unreadCount > 0" class="bell-badge">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
+      </RouterLink>
       <RouterLink class="create-button" to="/upload">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
         <span>投稿</span>
@@ -79,6 +110,11 @@ onMounted(async () => {
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="14" height="14" rx="2" /><path d="m17 10 4-2v8l-4-2M10 9v6M7 12h6" /></svg>
           <span>发布视频</span>
         </RouterLink>
+        <RouterLink v-if="auth.user" to="/notifications" class="side-link">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 4.5 1.6 5.6 2.2 6H3.8C4.4 14.6 6 13.5 6 9" /><path d="M10 19.5a2.3 2.3 0 0 0 4 0" /></svg>
+          <span>通知中心</span>
+          <span v-if="unreadCount > 0" class="side-badge">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
+        </RouterLink>
         <RouterLink v-if="auth.user" to="/profile" class="side-link">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5" /><path d="M5.5 20c.8-4 3-6 6.5-6s5.7 2 6.5 6" /></svg>
           <span>个人中心</span>
@@ -103,3 +139,14 @@ onMounted(async () => {
     </main>
   </div>
 </template>
+
+<style scoped>
+.bell-button { position: relative; }
+.bell-badge, .side-badge {
+  position: absolute; top: 2px; right: 2px; min-width: 18px; height: 18px;
+  padding: 0 5px; display: grid; place-items: center; border-radius: 9px;
+  background: #fb7299; color: #fff; font-size: .68rem; font-weight: 800; line-height: 1;
+}
+.side-link { position: relative; }
+.side-badge { position: static; margin-left: auto; }
+</style>

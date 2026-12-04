@@ -5,6 +5,8 @@ import api, { errorMessage } from '../api'
 
 const router = useRouter()
 const categories = ref([])
+const tags = ref([])
+const selectedTags = ref([])
 const title = ref('')
 const description = ref('')
 const categoryId = ref('')
@@ -40,13 +42,29 @@ function validateCover(file) {
 
 onMounted(async () => {
   try {
-    const { data } = await api.get('/categories')
-    categories.value = data
-    if (data.length) categoryId.value = data[0].id
+    const [categoriesResponse, tagsResponse] = await Promise.all([
+      api.get('/categories'),
+      api.get('/tags')
+    ])
+    categories.value = categoriesResponse.data
+    if (categoriesResponse.data.length) categoryId.value = categoriesResponse.data[0].id
+    tags.value = tagsResponse.data
   } catch (exception) {
     error.value = errorMessage(exception)
   }
 })
+
+function toggleTag(tag) {
+  error.value = ''
+  const index = selectedTags.value.indexOf(tag.id)
+  if (index >= 0) {
+    selectedTags.value.splice(index, 1)
+  } else if (selectedTags.value.length >= 5) {
+    error.value = '最多选择 5 个标签'
+  } else {
+    selectedTags.value.push(tag.id)
+  }
+}
 
 function selectVideo(event) {
   videoFile.value = event.target.files[0] || null
@@ -75,6 +93,7 @@ async function submit() {
     form.append('title', title.value)
     form.append('description', description.value)
     form.append('categoryId', categoryId.value)
+    if (selectedTags.value.length) form.append('tagIds', selectedTags.value.join(','))
     form.append('video', videoFile.value)
     if (coverFile.value) form.append('cover', coverFile.value)
     await api.post('/videos', form, {
@@ -112,6 +131,19 @@ async function submit() {
         <textarea id="description" v-model.trim="description" maxlength="2000" placeholder="介绍一下视频内容"></textarea>
       </div>
       <div class="field">
+        <label>标签（可选，最多 5 个）</label>
+        <div class="tag-select">
+          <button
+            v-for="tag in tags"
+            :key="tag.id"
+            type="button"
+            class="chip"
+            :class="{ active: selectedTags.includes(tag.id) }"
+            @click="toggleTag(tag)"
+          >{{ tag.name }}</button>
+        </div>
+      </div>
+      <div class="field">
         <label for="video">视频文件</label>
         <input id="video" type="file" accept="video/mp4,video/webm,video/quicktime,.m4v" required @change="selectVideo" />
       </div>
@@ -134,4 +166,5 @@ async function submit() {
 <style scoped>
 .upload-card { width: min(720px, calc(100% - 40px)); }
 .upload-progress { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; color: #606060; font-size: .85rem; }
+.tag-select { display: flex; flex-wrap: wrap; gap: 8px; }
 </style>

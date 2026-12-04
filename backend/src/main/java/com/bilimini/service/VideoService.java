@@ -8,12 +8,14 @@ import com.bilimini.entity.User;
 import com.bilimini.entity.Video;
 import com.bilimini.entity.VideoCategory;
 import com.bilimini.entity.VideoFavorite;
+import com.bilimini.entity.VideoTag;
 import com.bilimini.entity.WatchHistory;
 import com.bilimini.repository.VideoCategoryRepository;
 import com.bilimini.repository.VideoCommentRepository;
 import com.bilimini.repository.VideoFavoriteRepository;
 import com.bilimini.repository.VideoLikeRepository;
 import com.bilimini.repository.VideoRepository;
+import com.bilimini.repository.VideoTagRepository;
 import com.bilimini.repository.WatchHistoryRepository;
 import com.bilimini.util.VideoDurationReader;
 import org.slf4j.Logger;
@@ -27,15 +29,18 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 @Service
 public class VideoService {
     private static final Logger log = LoggerFactory.getLogger(VideoService.class);
+    private static final int MAX_TAGS = 5;
 
     private final VideoRepository videoRepository;
     private final VideoCategoryRepository categoryRepository;
@@ -43,6 +48,7 @@ public class VideoService {
     private final VideoLikeRepository likeRepository;
     private final VideoCommentRepository commentRepository;
     private final WatchHistoryRepository historyRepository;
+    private final VideoTagRepository tagRepository;
     private final StorageService storageService;
     private final HistoryWriter historyWriter;
 
@@ -53,6 +59,7 @@ public class VideoService {
             VideoLikeRepository likeRepository,
             VideoCommentRepository commentRepository,
             WatchHistoryRepository historyRepository,
+            VideoTagRepository tagRepository,
             StorageService storageService,
             HistoryWriter historyWriter) {
         this.videoRepository = videoRepository;
@@ -61,6 +68,7 @@ public class VideoService {
         this.likeRepository = likeRepository;
         this.commentRepository = commentRepository;
         this.historyRepository = historyRepository;
+        this.tagRepository = tagRepository;
         this.storageService = storageService;
         this.historyWriter = historyWriter;
     }
@@ -69,19 +77,16 @@ public class VideoService {
     public PageResponse<Map<String, Object>> list(String keyword, Long categoryId, String sort, int page, int size) {
         PageRequest pageable = pageRequest(page, size, sortOf(sort));
         boolean hasKeyword = keyword != null && !keyword.isBlank();
-        boolean hasCategory = categoryId != null;
         Page<Video> result;
-        if (hasKeyword && hasCategory) {
-            result = videoRepository.findByStatusAndCategoryIdAndTitleContainingIgnoreCase(
-                    1, categoryId, keyword.trim(), pageable);
-        } else if (hasKeyword) {
-            result = videoRepository.findByStatusAndTitleContainingIgnoreCase(1, keyword.trim(), pageable);
-        } else if (hasCategory) {
+        if (hasKeyword) {
+            String pattern = "%" + keyword.trim().toLowerCase(Locale.ROOT) + "%";
+            result = videoRepository.search(categoryId, pattern, pageable);
+        } else if (categoryId != null) {
             result = videoRepository.findByStatusAndCategoryId(1, categoryId, pageable);
         } else {
             result = videoRepository.findByStatus(1, pageable);
         }
-        return PageResponse.of(result.map(this::summaryView));
+        return PageResponse.of(result.map(this::videoSummary));
     }
 
     @Transactional
@@ -131,12 +136,14 @@ public class VideoService {
             String title,
             String description,
             Long categoryId,
+            String tagIds,
             MultipartFile videoFile,
             MultipartFile coverFile) {
         validateTitle(title);
         validateDescription(description);
         VideoCategory category = categoryRepository.findById(categoryId)
                 .orElseThrow(() -> new IllegalArgumentException("视频分类不存在"));
+        Set<VideoTag> tags = resolveTags(parseTagIds(tagIds));
 
         String videoUrl = null;
         String coverUrl = null;
@@ -156,7 +163,9 @@ public class VideoService {
             video.setDuration(VideoDurationReader.readSeconds(
                     storageService.resolve(videoUrl), extensionOf(videoFile.getOriginalFilename())));
             video.setStatus(0);
+            video.setTags(tags);
             Video saved = videoRepository.saveAndFlush(video);
+            tags.forEach(tag -> refreshUseCount(tag.getId()));
             log.info("用户 {} 上传视频 {}（待审核）", user.getId(), saved.getId());
             return fullView(saved);
         } catch (RuntimeException exception) {
@@ -196,12 +205,39 @@ public class VideoService {
     }
 
     @Transactional
+    public Map<String, Object> updateTags(Long id, User user, List<Long> tagIds) {
+        Video video = videoRepository.findById(id)
+                .orElseThrow(() -> new NotFoundException("视频不存在"));
+        if (!isOwnerOrAdmin(video, user)) {
+            throw new ForbiddenException("无权修改该视频标签");
+        }
+        Set<Long> previousIds = new java.util.HashSet<>();
+        video.getTags().forEach(tag -> previousIds.add(tag.getId()));
+        Set<VideoTag> tags = resolveTags(tagIds);
+        video.setTags(tags);
+        videoRepository.save(video);
+        previousIds.forEach(this::refreshUseCount);
+        tags.forEach(tag -> refreshUseCount(tag.getId()));
+        return fullView(video);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> tags() {
+        return tagRepository.findAllByStatusOrderByIdAsc(1).stream()
+                .map(tag -> Map.<String, Object>of("id", tag.getId(), "name", tag.getName()))
+                .toList();
+    }
+
+    @Transactional
     public void delete(Long id, User user) {
         Video video = videoRepository.findById(id)
                 .orElseThrow(() -> new NotFoundException("视频不存在"));
         if (!isOwnerOrAdmin(video, user)) {
             throw new ForbiddenException("无权删除该视频");
         }
+
+        Set<Long> tagIds = new java.util.HashSet<>();
+        video.getTags().forEach(tag -> tagIds.add(tag.getId()));
 
         commentRepository.detachReplies(id);
         commentRepository.deleteByVideoId(id);
@@ -213,6 +249,7 @@ public class VideoService {
         String coverUrl = video.getCoverUrl();
         videoRepository.delete(video);
         videoRepository.flush();
+        tagIds.forEach(this::refreshUseCount);
         storageService.deleteByUrl(videoUrl);
         storageService.deleteByUrl(coverUrl);
         log.info("用户 {} 删除视频 {}", user.getId(), id);
@@ -222,14 +259,14 @@ public class VideoService {
     public PageResponse<Map<String, Object>> mine(User user, int page, int size) {
         Page<Video> result = videoRepository.findByUserId(
                 user.getId(), pageRequest(page, size, Sort.by(Sort.Direction.DESC, "createTime")));
-        return PageResponse.of(result.map(this::summaryView));
+        return PageResponse.of(result.map(this::videoSummary));
     }
 
     @Transactional(readOnly = true)
     public PageResponse<Map<String, Object>> favorites(User user, int page, int size) {
         Page<VideoFavorite> result = favoriteRepository.findPublishedByUserId(
                 user.getId(), pageRequest(page, size, Sort.by(Sort.Direction.DESC, "createTime")));
-        return PageResponse.of(result.map(favorite -> summaryView(favorite.getVideo())));
+        return PageResponse.of(result.map(favorite -> videoSummary(favorite.getVideo())));
     }
 
     @Transactional(readOnly = true)
@@ -237,7 +274,7 @@ public class VideoService {
         Page<WatchHistory> result = historyRepository.findPublishedByUserId(
                 user.getId(), pageRequest(page, size, Sort.by(Sort.Direction.DESC, "watchTime")));
         return PageResponse.of(result.map(item -> {
-            Map<String, Object> value = summaryView(item.getVideo());
+            Map<String, Object> value = videoSummary(item.getVideo());
             value.put("progress", item.getProgress());
             value.put("watchTime", item.getWatchTime());
             return value;
@@ -273,6 +310,41 @@ public class VideoService {
         return video.getUser().getId().equals(user.getId()) || "ADMIN".equals(user.getRole());
     }
 
+    private List<Long> parseTagIds(String tagIds) {
+        if (tagIds == null || tagIds.isBlank()) {
+            return List.of();
+        }
+        try {
+            return java.util.Arrays.stream(tagIds.split(","))
+                    .map(String::trim)
+                    .filter(value -> !value.isEmpty())
+                    .map(Long::valueOf)
+                    .distinct()
+                    .toList();
+        } catch (NumberFormatException exception) {
+            throw new IllegalArgumentException("标签参数不合法");
+        }
+    }
+
+    private Set<VideoTag> resolveTags(List<Long> tagIds) {
+        if (tagIds == null || tagIds.isEmpty()) {
+            return new LinkedHashSet<>();
+        }
+        if (tagIds.size() > MAX_TAGS) {
+            throw new IllegalArgumentException("每个视频最多选择" + MAX_TAGS + "个标签");
+        }
+        List<VideoTag> tags = tagRepository.findAllByIdInAndStatus(tagIds, 1);
+        if (tags.size() != tagIds.size()) {
+            throw new IllegalArgumentException("包含不存在或已禁用的标签");
+        }
+        return new LinkedHashSet<>(tags);
+    }
+
+    private void refreshUseCount(Long tagId) {
+        Long count = videoRepository.countByTagsId(tagId);
+        tagRepository.updateUseCount(tagId, count);
+    }
+
     private void validateTitle(String title) {
         if (title == null || title.isBlank() || title.trim().length() > 100) {
             throw new IllegalArgumentException("视频标题长度应为1至100个字符");
@@ -301,7 +373,7 @@ public class VideoService {
         return index < 0 ? "" : filename.substring(index + 1).toLowerCase(Locale.ROOT);
     }
 
-    private Map<String, Object> summaryView(Video video) {
+    public Map<String, Object> videoSummary(Video video) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", video.getId());
         result.put("title", video.getTitle());
@@ -322,10 +394,19 @@ public class VideoService {
     }
 
     private Map<String, Object> fullView(Video video) {
-        Map<String, Object> result = summaryView(video);
+        Map<String, Object> result = videoSummary(video);
         result.put("description", video.getDescription());
         result.put("videoUrl", video.getVideoUrl());
         result.put("duration", video.getDuration());
+        result.put("tags", tagViews(video));
         return result;
+    }
+
+    public List<Map<String, Object>> tagViews(Video video) {
+        return video.getTags().stream()
+                .filter(tag -> tag.getStatus() == 1)
+                .sorted(java.util.Comparator.comparing(tag -> tag.getId()))
+                .map(tag -> Map.<String, Object>of("id", tag.getId(), "name", tag.getName()))
+                .toList();
     }
 }

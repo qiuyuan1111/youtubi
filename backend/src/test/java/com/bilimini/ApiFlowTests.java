@@ -207,6 +207,203 @@ class ApiFlowTests {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    void channelFollowNotificationTagAndReplyFlow() throws Exception {
+        String adminToken = login("admin", "admin123");
+        String authorToken = register(uniqueUsername());
+        String fanToken = register(uniqueUsername());
+
+        MvcResult me = mockMvc.perform(get("/api/users/me").header(AUTHORIZATION, bearer(authorToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+        long authorId = read(me).get("id").asLong();
+        String authorNickname = read(me).get("nickname").asText();
+        long categoryId = firstCategoryId();
+        List<Map<String, Object>> tags = tags();
+        long tag1 = tagId(tags, 0);
+        long tag2 = tagId(tags, 1);
+        long tag6 = tagId(tags, 5);
+
+        String title = "教程视频" + UUID.randomUUID().toString().substring(0, 8);
+        MockMultipartFile video = new MockMultipartFile(
+                "video", "clip.mp4", "video/mp4", mp4Bytes());
+        MvcResult upload = mockMvc.perform(multipart("/api/videos")
+                        .file(video)
+                        .param("title", title)
+                        .param("description", "一个教程视频")
+                        .param("categoryId", String.valueOf(categoryId))
+                        .param("tagIds", tag1 + "," + tag2)
+                        .header(AUTHORIZATION, bearer(authorToken)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.tags.length()").value(2))
+                .andReturn();
+        long videoId = read(upload).get("id").asLong();
+
+        // 标签数量与有效性校验
+        mockMvc.perform(put("/api/videos/{id}/tags", videoId)
+                        .header(AUTHORIZATION, bearer(authorToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("tagIds", List.of(tag1, tag2, tag1, tag1, tag1, tag1)))))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(put("/api/videos/{id}/tags", videoId)
+                        .header(AUTHORIZATION, bearer(authorToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("tagIds", List.of(tag1, tag2, tag6)))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.tags.length()").value(3));
+
+        // 不能关注自己，公开主页可见性
+        mockMvc.perform(post("/api/users/{id}/follow", authorId)
+                        .header(AUTHORIZATION, bearer(authorToken)))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/users/{id}", 99999999L))
+                .andExpect(status().isNotFound());
+
+        // 粉丝关注作者并收到关注关系单向生效
+        mockMvc.perform(post("/api/users/{id}/follow", authorId)
+                        .header(AUTHORIZATION, bearer(fanToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.following").value(true))
+                .andExpect(jsonPath("$.followerCount").value(1));
+
+        mockMvc.perform(get("/api/users/{id}", authorId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.followerCount").value(1))
+                .andExpect(jsonPath("$.videoCount").value(0))
+                .andExpect(jsonPath("$.self").value(false));
+
+        // 关注者收到 FOLLOW 通知
+        mockMvc.perform(get("/api/notifications").header(AUTHORIZATION, bearer(authorToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].type").value("FOLLOW"));
+
+        // 管理员审核通过 → 作者收到 REVIEW 通知
+        mockMvc.perform(patch("/api/admin/videos/{id}/status", videoId)
+                        .header(AUTHORIZATION, bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("status", 1))))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/notifications").header(AUTHORIZATION, bearer(authorToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.content[0].type").value("REVIEW"));
+
+        // 公开主页只展示已发布视频
+        mockMvc.perform(get("/api/users/{id}/videos", authorId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+        mockMvc.perform(get("/api/users/{id}", authorId))
+                .andExpect(jsonPath("$.videoCount").value(1));
+
+        // 关注动态包含该视频
+        mockMvc.perform(get("/api/feed/following").header(AUTHORIZATION, bearer(fanToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+
+        // 标签与作者昵称均可搜索到公开视频
+        mockMvc.perform(get("/api/videos").param("keyword", title))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+        mockMvc.perform(get("/api/videos").param("keyword", authorNickname))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+
+        // 粉丝评论 → 作者收到 COMMENT 通知
+        MvcResult comment = mockMvc.perform(post("/api/videos/{id}/comments", videoId)
+                        .header(AUTHORIZATION, bearer(fanToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("content", "讲得真好"))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        long commentId = read(comment).get("id").asLong();
+
+        mockMvc.perform(get("/api/notifications/unread-count").header(AUTHORIZATION, bearer(authorToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.count").value(3));
+
+        // 作者回复 → 粉丝收到 REPLY 通知；对回复的回复自动挂到一级评论
+        MvcResult reply = mockMvc.perform(post("/api/videos/{id}/comments", videoId)
+                        .header(AUTHORIZATION, bearer(authorToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("content", "谢谢支持", "parentId", commentId))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        long replyId = read(reply).get("id").asLong();
+
+        mockMvc.perform(post("/api/videos/{id}/comments", videoId)
+                        .header(AUTHORIZATION, bearer(authorToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("content", "再补充一句", "parentId", replyId))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.parentId").value(commentId));
+
+        mockMvc.perform(get("/api/notifications").header(AUTHORIZATION, bearer(fanToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.content[0].type").value("REPLY"));
+
+        // 一级评论与回复列表
+        mockMvc.perform(get("/api/videos/{id}/comments", videoId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.content[0].replyCount").value(2));
+        mockMvc.perform(get("/api/videos/{id}/comments/{commentId}/replies", videoId, commentId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2));
+
+        // 已读操作
+        MvcResult notifications = mockMvc.perform(get("/api/notifications")
+                        .header(AUTHORIZATION, bearer(fanToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+        long notificationId = read(notifications).get("content").get(0).get("id").asLong();
+        mockMvc.perform(patch("/api/notifications/{id}/read", notificationId)
+                        .header(AUTHORIZATION, bearer(fanToken)))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/notifications/unread-count").header(AUTHORIZATION, bearer(fanToken)))
+                .andExpect(jsonPath("$.count").value(1));
+        mockMvc.perform(patch("/api/notifications/read-all")
+                        .header(AUTHORIZATION, bearer(fanToken)))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/notifications/unread-count").header(AUTHORIZATION, bearer(fanToken)))
+                .andExpect(jsonPath("$.count").value(0));
+        mockMvc.perform(patch("/api/notifications/read-all")
+                        .header(AUTHORIZATION, bearer(authorToken)))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/notifications/unread-count").header(AUTHORIZATION, bearer(authorToken)))
+                .andExpect(jsonPath("$.count").value(0));
+
+        // 取消关注后动态清空
+        mockMvc.perform(post("/api/users/{id}/follow", authorId)
+                        .header(AUTHORIZATION, bearer(fanToken)))
+                .andExpect(jsonPath("$.following").value(false))
+                .andExpect(jsonPath("$.followerCount").value(0));
+        mockMvc.perform(get("/api/feed/following").header(AUTHORIZATION, bearer(fanToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+    }
+
+    private long currentUserId(String token) throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/users/me").header(AUTHORIZATION, bearer(token)))
+                .andExpect(status().isOk())
+                .andReturn();
+        return read(result).get("id").asLong();
+    }
+
+    private List<Map<String, Object>> tags() throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/tags"))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readValue(
+                result.getResponse().getContentAsString(StandardCharsets.UTF_8), List.class);
+    }
+
+    private long tagId(List<Map<String, Object>> tags, int index) {
+        return ((Number) tags.get(index).get("id")).longValue();
+    }
+
     private String register(String username) throws Exception {
         MvcResult result = mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)

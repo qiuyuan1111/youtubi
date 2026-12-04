@@ -105,7 +105,55 @@ CREATE TABLE watch_history (
     KEY idx_history_user_time (user_id, watch_time)
 ) ENGINE=InnoDB COMMENT='观看历史表';
 
+CREATE TABLE user_follow (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '关注关系ID',
+    follower_id BIGINT NOT NULL COMMENT '关注者用户ID',
+    followed_id BIGINT NOT NULL COMMENT '被关注用户ID',
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_follow_follower FOREIGN KEY (follower_id) REFERENCES sys_user(id) ON DELETE CASCADE,
+    CONSTRAINT fk_follow_followed FOREIGN KEY (followed_id) REFERENCES sys_user(id) ON DELETE CASCADE,
+    UNIQUE KEY uk_follow_follower_followed (follower_id, followed_id),
+    KEY idx_follow_followed (followed_id)
+) ENGINE=InnoDB COMMENT='用户关注关系表';
+
+CREATE TABLE notification (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '通知ID',
+    receiver_id BIGINT NOT NULL COMMENT '接收用户ID',
+    actor_id BIGINT DEFAULT NULL COMMENT '触发用户ID',
+    type VARCHAR(30) NOT NULL COMMENT 'FOLLOW、COMMENT、REPLY或REVIEW',
+    target_type VARCHAR(30) NOT NULL COMMENT 'VIDEO或USER',
+    target_id BIGINT NOT NULL COMMENT '目标对象ID',
+    content VARCHAR(255) NOT NULL COMMENT '通知摘要',
+    is_read TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否已读',
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_notification_receiver FOREIGN KEY (receiver_id) REFERENCES sys_user(id) ON DELETE CASCADE,
+    KEY idx_notification_receiver_read_time (receiver_id, is_read, create_time)
+) ENGINE=InnoDB COMMENT='站内通知表';
+
+CREATE TABLE video_tag (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '标签ID',
+    name VARCHAR(50) NOT NULL COMMENT '标签名称',
+    status INT NOT NULL DEFAULT 1 COMMENT '0禁用，1启用',
+    use_count INT NOT NULL DEFAULT 0 COMMENT '使用该标签的视频数量',
+    create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_tag_name (name)
+) ENGINE=InnoDB COMMENT='视频标签表';
+
+CREATE TABLE video_tag_relation (
+    id BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '关联ID',
+    video_id BIGINT NOT NULL COMMENT '视频ID',
+    tag_id BIGINT NOT NULL COMMENT '标签ID',
+    CONSTRAINT fk_tag_relation_video FOREIGN KEY (video_id) REFERENCES video(id) ON DELETE CASCADE,
+    CONSTRAINT fk_tag_relation_tag FOREIGN KEY (tag_id) REFERENCES video_tag(id) ON DELETE CASCADE,
+    UNIQUE KEY uk_tag_relation_video_tag (video_id, tag_id)
+) ENGINE=InnoDB COMMENT='视频与标签关联表';
+
 INSERT INTO video_category (name, sort_order) VALUES
 ('动画', 1), ('游戏', 2), ('音乐', 3), ('知识', 4),
 ('科技', 5), ('生活', 6), ('影视', 7);
+
+INSERT INTO video_tag (name, status, use_count) VALUES
+('教程', 1, 0), ('搞笑', 1, 0), ('原创', 1, 0), ('翻唱', 1, 0),
+('实况', 1, 0), ('攻略', 1, 0), ('评测', 1, 0), ('日常', 1, 0),
+('Vlog', 1, 0), ('知识分享', 1, 0), ('动漫', 1, 0), ('短片', 1, 0);
 

@@ -46,11 +46,25 @@ async function load() {
   }
 }
 
+function decorate(comment) {
+  return {
+    ...comment,
+    replies: [],
+    repliesPage: 0,
+    repliesTotalPages: 0,
+    repliesLoaded: false,
+    repliesExpanded: false,
+    repliesLoading: false,
+    showReplyBox: false,
+    replyText: '',
+    replyBusy: false
+  }
+}
+
 function applyComments(data) {
-  comments.value = data.content
+  comments.value = data.content.map(decorate)
   commentsPage.value = data.page
   commentsTotalPages.value = data.totalPages
-  if (video.value) video.value.commentCount = data.totalElements
 }
 
 async function loadComments(page) {
@@ -61,6 +75,37 @@ async function loadComments(page) {
   } catch (exception) {
     actionError.value = errorMessage(exception)
   }
+}
+
+async function loadReplies(comment, page, append = false) {
+  comment.repliesLoading = true
+  actionError.value = ''
+  try {
+    const { data } = await api.get(`/videos/${video.value.id}/comments/${comment.id}/replies`, {
+      params: { page, size: 10 }
+    })
+    comment.replies = append ? comment.replies.concat(data.content) : data.content
+    comment.repliesPage = data.page
+    comment.repliesTotalPages = data.totalPages
+    comment.repliesLoaded = true
+  } catch (exception) {
+    actionError.value = errorMessage(exception)
+  } finally {
+    comment.repliesLoading = false
+  }
+}
+
+async function toggleReplies(comment) {
+  if (comment.repliesExpanded) {
+    comment.repliesExpanded = false
+    return
+  }
+  if (!comment.repliesLoaded) await loadReplies(comment, 0)
+  comment.repliesExpanded = true
+}
+
+async function moreReplies(comment) {
+  await loadReplies(comment, comment.repliesPage + 1, true)
 }
 
 function requireLogin() {
@@ -106,6 +151,7 @@ async function addComment() {
   try {
     await api.post(`/videos/${video.value.id}/comments`, { content: commentText.value.trim() })
     commentText.value = ''
+    if (video.value) video.value.commentCount += 1
     await loadComments(0)
   } catch (exception) {
     actionError.value = errorMessage(exception)
@@ -114,8 +160,42 @@ async function addComment() {
   }
 }
 
+async function submitReply(comment) {
+  if (!comment.replyText.trim() || comment.replyBusy) return
+  comment.replyBusy = true
+  actionError.value = ''
+  try {
+    const { data } = await api.post(`/videos/${video.value.id}/comments`, {
+      content: comment.replyText.trim(),
+      parentId: comment.id
+    })
+    comment.replyText = ''
+    comment.replyCount = (comment.replyCount || 0) + 1
+    if (video.value) video.value.commentCount += 1
+    if (comment.repliesExpanded) {
+      if (comment.replies.length >= comment.replyCount - 1) {
+        comment.replies.push(data)
+      } else {
+        // 已展开但只加载了部分回复：重新拉取全部已加载页，保证新回复出现且顺序正确
+        const end = Math.max(comment.repliesPage, comment.repliesTotalPages - 1)
+        comment.replies = []
+        for (let page = 0; page <= end; page++) {
+          await loadReplies(comment, page, true)
+        }
+      }
+    } else {
+      comment.repliesExpanded = true
+      await loadReplies(comment, 0)
+    }
+  } catch (exception) {
+    actionError.value = errorMessage(exception)
+  } finally {
+    comment.replyBusy = false
+  }
+}
+
 async function removeComment(comment) {
-  if (!confirm('确认删除这条评论吗？')) return
+  if (!confirm('删除后该评论及其所有回复都会被隐藏，确认删除吗？')) return
   actionError.value = ''
   try {
     await api.delete(`/videos/${route.params.id}/comments/${comment.id}`)
@@ -123,6 +203,19 @@ async function removeComment(comment) {
       ? commentsPage.value - 1
       : commentsPage.value
     await loadComments(nextPage)
+  } catch (exception) {
+    actionError.value = errorMessage(exception)
+  }
+}
+
+async function removeReply(comment, reply) {
+  if (!confirm('确认删除这条回复吗？')) return
+  actionError.value = ''
+  try {
+    await api.delete(`/videos/${route.params.id}/comments/${reply.id}`)
+    comment.replies = comment.replies.filter(item => item.id !== reply.id)
+    comment.replyCount = Math.max(0, (comment.replyCount || 1) - 1)
+    if (video.value) video.value.commentCount = Math.max(0, video.value.commentCount - 1)
   } catch (exception) {
     actionError.value = errorMessage(exception)
   }
@@ -179,6 +272,10 @@ onUnmounted(rememberProgress)
           <span>{{ video.categoryName }}</span>
         </div>
 
+        <div v-if="video.tags && video.tags.length" class="tag-row" aria-label="视频标签">
+          <span v-for="tag in video.tags" :key="tag.id" class="tag-chip">{{ tag.name }}</span>
+        </div>
+
         <div class="actions">
           <button class="secondary-button" :class="{ active: video.liked }" :disabled="likeBusy || video.status !== 1" @click="toggleLike">
             {{ video.liked ? '已点赞' : '点赞' }} {{ video.likeCount }}
@@ -196,7 +293,7 @@ onUnmounted(rememberProgress)
               <img v-if="video.authorAvatar" :src="video.authorAvatar" :alt="video.authorName" />
               <template v-else>{{ video.authorName.slice(0, 1) }}</template>
             </div>
-            <strong>{{ video.authorName }}</strong>
+            <RouterLink class="author-link" :to="`/user/${video.authorId}`">{{ video.authorName }}</RouterLink>
           </div>
           <p>{{ video.description || '作者暂未填写视频简介。' }}</p>
         </div>
@@ -210,16 +307,65 @@ onUnmounted(rememberProgress)
 
           <div v-if="!comments.length" class="empty">还没有评论，来发表第一条评论吧。</div>
           <article v-for="comment in comments" :key="comment.id" class="comment-item">
-            <div class="avatar">
+            <RouterLink class="avatar" :to="`/user/${comment.userId}`">
               <img v-if="comment.avatar" :src="comment.avatar" :alt="comment.nickname" />
               <template v-else>{{ comment.nickname.slice(0, 1) }}</template>
-            </div>
+            </RouterLink>
             <div class="comment-body">
-              <strong>{{ comment.nickname }}</strong>
+              <RouterLink class="comment-author" :to="`/user/${comment.userId}`">{{ comment.nickname }}</RouterLink>
               <p>{{ comment.content }}</p>
               <div class="comment-footer">
                 <time>{{ formatTime(comment.createTime) }}</time>
+                <button
+                  v-if="auth.user && video.status === 1"
+                  class="link-button"
+                  type="button"
+                  @click="comment.showReplyBox = !comment.showReplyBox"
+                >回复</button>
                 <button v-if="canDeleteComment(comment)" class="link-button danger" type="button" @click="removeComment(comment)">删除</button>
+              </div>
+
+              <form v-if="comment.showReplyBox" class="reply-box" @submit.prevent="submitReply(comment)">
+                <input
+                  v-model="comment.replyText"
+                  maxlength="500"
+                  :placeholder="`回复 @${comment.nickname}`"
+                />
+                <button class="secondary-button" type="submit" :disabled="comment.replyBusy || !comment.replyText.trim()">发布</button>
+              </form>
+
+              <div v-if="comment.replyCount > 0 || comment.repliesExpanded" class="replies">
+                <button v-if="!comment.repliesExpanded" class="link-button expand" type="button" @click="toggleReplies(comment)">
+                  展开 {{ comment.replyCount }} 条回复
+                </button>
+                <template v-else>
+                  <div v-if="comment.repliesLoading" class="empty">正在加载回复……</div>
+                  <div v-else-if="!comment.replies.length" class="empty">暂无回复。</div>
+                  <article v-for="reply in comment.replies" :key="reply.id" class="reply-item">
+                    <RouterLink class="avatar small" :to="`/user/${reply.userId}`">
+                      <img v-if="reply.avatar" :src="reply.avatar" :alt="reply.nickname" />
+                      <template v-else>{{ reply.nickname.slice(0, 1) }}</template>
+                    </RouterLink>
+                    <div class="reply-body">
+                      <RouterLink class="comment-author" :to="`/user/${reply.userId}`">{{ reply.nickname }}</RouterLink>
+                      <p>{{ reply.content }}</p>
+                      <div class="comment-footer">
+                        <time>{{ formatTime(reply.createTime) }}</time>
+                        <button v-if="canDeleteComment(reply)" class="link-button danger" type="button" @click="removeReply(comment, reply)">删除</button>
+                      </div>
+                    </div>
+                  </article>
+                  <div class="reply-actions">
+                    <button
+                      v-if="comment.replies.length < comment.replyCount"
+                      class="link-button expand"
+                      type="button"
+                      :disabled="comment.repliesLoading"
+                      @click="moreReplies(comment)"
+                    >加载更多回复</button>
+                    <button class="link-button" type="button" @click="comment.repliesExpanded = false">收起回复</button>
+                  </div>
+                </template>
               </div>
             </div>
           </article>
@@ -260,5 +406,19 @@ onUnmounted(rememberProgress)
 .comment-item time { color: #9499a0; font-size: .82rem; }
 .link-button { padding: 0; border: 0; background: none; font-size: .82rem; }
 .link-button.danger { color: #c42d56; }
+.link-button.expand { color: #065fd4; font-weight: 700; }
+.tag-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.tag-chip { padding: 4px 12px; border-radius: 999px; background: #f2f3f5; color: #61666d; font-size: .82rem; }
+.author-link { color: #fb7299; font-weight: 800; }
+.comment-author { color: #61666d; font-weight: 700; }
+.comment-author:hover { color: #fb7299; }
+a.avatar, a.avatar.small { text-decoration: none; }
+.reply-box { display: flex; gap: 10px; margin-top: 10px; }
+.reply-box input { flex: 1; padding: 9px 12px; border: 1px solid #d8dadd; border-radius: 9px; }
+.replies { margin-top: 12px; padding-left: 12px; border-left: 2px solid #eceef1; }
+.reply-item { display: flex; gap: 10px; padding: 10px 0; }
+.reply-body { min-width: 0; flex: 1; }
+.reply-body p { margin: 6px 0; line-height: 1.6; white-space: pre-wrap; }
+.reply-actions { display: flex; gap: 14px; margin-top: 6px; }
 @media (max-width: 640px) { .comment-form { flex-direction: column; } }
 </style>

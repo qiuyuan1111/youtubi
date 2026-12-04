@@ -20,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,16 +33,19 @@ public class InteractionService {
     private final VideoLikeRepository likeRepository;
     private final VideoFavoriteRepository favoriteRepository;
     private final VideoCommentRepository commentRepository;
+    private final NotificationService notificationService;
 
     public InteractionService(
             VideoRepository videoRepository,
             VideoLikeRepository likeRepository,
             VideoFavoriteRepository favoriteRepository,
-            VideoCommentRepository commentRepository) {
+            VideoCommentRepository commentRepository,
+            NotificationService notificationService) {
         this.videoRepository = videoRepository;
         this.likeRepository = likeRepository;
         this.favoriteRepository = favoriteRepository;
         this.commentRepository = commentRepository;
+        this.notificationService = notificationService;
     }
 
     @Transactional
@@ -93,6 +97,7 @@ public class InteractionService {
         comment.setVideo(video);
         comment.setUser(user);
         comment.setContent(request.content().trim());
+        boolean isReply = false;
         if (request.parentId() != null) {
             VideoComment parent = commentRepository.findById(request.parentId())
                     .orElseThrow(() -> new IllegalArgumentException("父评论不存在"));
@@ -102,12 +107,18 @@ public class InteractionService {
             if (parent.getStatus() != 1) {
                 throw new IllegalArgumentException("父评论已隐藏，无法回复");
             }
+            if (parent.getParent() != null) {
+                // 两级展示：对回复的回复统一挂到一级评论下
+                parent = parent.getParent();
+            }
             comment.setParent(parent);
+            isReply = true;
         }
         comment = commentRepository.save(comment);
         video.setCommentCount(video.getCommentCount() + 1);
         videoRepository.save(video);
-        return commentView(comment);
+        sendCommentNotifications(user, video, comment, isReply);
+        return commentView(comment, null);
     }
 
     @Transactional
@@ -154,6 +165,30 @@ public class InteractionService {
 
     @Transactional(readOnly = true)
     public PageResponse<Map<String, Object>> comments(Long videoId, int page, int size, User viewer) {
+        Video video = requireVisibleVideo(videoId, viewer);
+        PageRequest pageable = PageRequest.of(Math.max(0, page), Math.min(Math.max(size, 1), 30),
+                Sort.by(Sort.Direction.DESC, "createTime"));
+        Page<VideoComment> result = commentRepository.findByVideoIdAndStatusAndParentIsNull(videoId, 1, pageable);
+        Map<Long, Long> replyCounts = replyCounts(result.getContent());
+        return PageResponse.of(result.map(comment -> commentView(comment,
+                replyCounts.getOrDefault(comment.getId(), 0L))));
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<Map<String, Object>> replies(Long videoId, Long commentId, int page, int size, User viewer) {
+        requireVisibleVideo(videoId, viewer);
+        VideoComment parent = commentRepository.findById(commentId)
+                .orElseThrow(() -> new NotFoundException("评论不存在"));
+        if (!parent.getVideo().getId().equals(videoId) || parent.getParent() != null) {
+            throw new IllegalArgumentException("评论不属于当前视频");
+        }
+        PageRequest pageable = PageRequest.of(Math.max(0, page), Math.min(Math.max(size, 1), 30),
+                Sort.by(Sort.Direction.ASC, "createTime"));
+        Page<VideoComment> result = commentRepository.findByParentIdAndStatus(commentId, 1, pageable);
+        return PageResponse.of(result.map(comment -> commentView(comment, null)));
+    }
+
+    private Video requireVisibleVideo(Long videoId, User viewer) {
         Video video = videoRepository.findById(videoId)
                 .orElseThrow(() -> new NotFoundException("视频不存在"));
         boolean owner = viewer != null && viewer.getId().equals(video.getUser().getId());
@@ -161,10 +196,43 @@ public class InteractionService {
         if (video.getStatus() != 1 && !owner && !admin) {
             throw new NotFoundException("视频不存在");
         }
-        PageRequest pageable = PageRequest.of(Math.max(0, page), Math.min(Math.max(size, 1), 30),
-                Sort.by(Sort.Direction.DESC, "createTime"));
-        Page<VideoComment> result = commentRepository.findByVideoIdAndStatus(videoId, 1, pageable);
-        return PageResponse.of(result.map(this::commentView));
+        return video;
+    }
+
+    private void sendCommentNotifications(User actor, Video video, VideoComment comment, boolean isReply) {
+        Long videoAuthorId = video.getUser().getId();
+        if (isReply && comment.getParent() != null) {
+            notify(comment.getParent().getUser().getId(), actor.getId(),
+                    "REPLY", "VIDEO", video.getId(),
+                    actor.getNickname() + " 回复了你的评论：" + comment.getContent());
+        }
+        boolean repliedAuthorIsVideoAuthor = isReply && comment.getParent() != null
+                && comment.getParent().getUser().getId().equals(videoAuthorId);
+        if (!repliedAuthorIsVideoAuthor) {
+            notify(videoAuthorId, actor.getId(),
+                    "COMMENT", "VIDEO", video.getId(),
+                    actor.getNickname() + " 评论了你的视频《" + video.getTitle() + "》：" + comment.getContent());
+        }
+    }
+
+    private void notify(Long receiverId, Long actorId, String type, String targetType, Long targetId, String content) {
+        try {
+            notificationService.create(receiverId, actorId, type, targetType, targetId, content);
+        } catch (RuntimeException ignored) {
+            // 通知创建失败不影响评论主业务
+        }
+    }
+
+    private Map<Long, Long> replyCounts(List<VideoComment> comments) {
+        if (comments.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> ids = comments.stream().map(VideoComment::getId).toList();
+        Map<Long, Long> counts = new HashMap<>();
+        for (Object[] row : commentRepository.countRepliesByParentIds(ids)) {
+            counts.put((Long) row[0], (Long) row[1]);
+        }
+        return counts;
     }
 
     private Video videoForUpdate(Long id) {
@@ -176,7 +244,7 @@ public class InteractionService {
         return video;
     }
 
-    private Map<String, Object> commentView(VideoComment comment) {
+    private Map<String, Object> commentView(VideoComment comment, Long replyCount) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("id", comment.getId());
         result.put("userId", comment.getUser().getId());
@@ -184,6 +252,7 @@ public class InteractionService {
         result.put("avatar", comment.getUser().getAvatar());
         result.put("parentId", comment.getParent() == null ? null : comment.getParent().getId());
         result.put("content", comment.getContent());
+        result.put("replyCount", replyCount);
         result.put("createTime", comment.getCreateTime());
         return result;
     }

@@ -26,23 +26,43 @@ public interface VideoRepository extends JpaRepository<Video, Long> {
     Page<Video> findByStatus(Integer status, Pageable pageable);
 
     @EntityGraph(attributePaths = {"user", "category"})
-    Page<Video> findByStatusAndTitleContainingIgnoreCase(Integer status, String title, Pageable pageable);
-
-    @EntityGraph(attributePaths = {"user", "category"})
     Page<Video> findByStatusAndCategoryId(Integer status, Long categoryId, Pageable pageable);
 
     @EntityGraph(attributePaths = {"user", "category"})
-    Page<Video> findByStatusAndCategoryIdAndTitleContainingIgnoreCase(
-            Integer status, Long categoryId, String title, Pageable pageable);
+    Page<Video> findByUserId(Long userId, Pageable pageable);
 
     @EntityGraph(attributePaths = {"user", "category"})
-    Page<Video> findByUserId(Long userId, Pageable pageable);
+    Page<Video> findByUserIdAndStatus(Long userId, Integer status, Pageable pageable);
+
+    @EntityGraph(attributePaths = {"user", "category"})
+    @Query("""
+            select distinct v from Video v left join v.tags t
+            where v.status = 1
+              and (:categoryId is null or v.category.id = :categoryId)
+              and (lower(v.title) like :pattern
+                or lower(v.description) like :pattern
+                or lower(v.user.nickname) like :pattern
+                or (t.id is not null and t.status = 1 and lower(t.name) like :pattern))
+            """)
+    Page<Video> search(@Param("categoryId") Long categoryId, @Param("pattern") String pattern, Pageable pageable);
+
+    @EntityGraph(attributePaths = {"user", "category"})
+    @Query("""
+            select v from Video v
+            where v.status = 1
+              and v.user.id in (select f.followed.id from UserFollow f where f.follower.id = :userId)
+            """)
+    Page<Video> findFollowingFeed(@Param("userId") Long userId, Pageable pageable);
+
+    long countByTagsId(Long tagId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select v from Video v where v.id = :id")
     Optional<Video> findByIdForUpdate(@Param("id") Long id);
 
     long countByStatus(Integer status);
+
+    long countByUserIdAndStatus(Long userId, Integer status);
 
     @Modifying(flushAutomatically = true)
     @Query("update Video v set v.viewCount = v.viewCount + 1 where v.id = :id")

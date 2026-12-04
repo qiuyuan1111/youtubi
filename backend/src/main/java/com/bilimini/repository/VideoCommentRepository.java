@@ -17,7 +17,13 @@ public interface VideoCommentRepository extends JpaRepository<VideoComment, Long
     Page<VideoComment> findAll(Pageable pageable);
 
     @EntityGraph(attributePaths = {"user"})
-    Page<VideoComment> findByVideoIdAndStatus(Long videoId, Integer status, Pageable pageable);
+    Page<VideoComment> findByVideoIdAndStatusAndParentIsNull(Long videoId, Integer status, Pageable pageable);
+
+    @EntityGraph(attributePaths = {"user"})
+    Page<VideoComment> findByParentIdAndStatus(Long parentId, Integer status, Pageable pageable);
+
+    @Query("select c.parent.id, count(c) from VideoComment c where c.parent.id in :parentIds and c.status = 1 group by c.parent.id")
+    List<Object[]> countRepliesByParentIds(@Param("parentIds") List<Long> parentIds);
 
     List<VideoComment> findByVideoId(Long videoId);
 

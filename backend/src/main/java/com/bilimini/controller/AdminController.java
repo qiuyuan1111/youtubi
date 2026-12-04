@@ -65,7 +65,7 @@ public class AdminController {
             @PathVariable Long id,
             @Valid @RequestBody AdminStatusRequest request,
             @CurrentUser(admin = true) User admin) {
-        adminService.changeVideoStatus(id, request.status());
+        adminService.changeVideoStatus(id, request.status(), admin);
         return ResponseEntity.noContent().build();
     }
 

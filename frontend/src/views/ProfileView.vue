@@ -34,7 +34,9 @@ async function load(nextTab = tab.value, nextPage = 0) {
   try {
     const path = nextTab === 'videos' ? '/users/me/videos'
       : nextTab === 'favorites' ? '/users/me/favorites'
-      : '/users/me/history'
+      : nextTab === 'history' ? '/users/me/history'
+      : nextTab === 'following' ? '/users/me/following'
+      : '/users/me/followers'
     const { data } = await api.get(path, { params: { page: nextPage, size: PAGE_SIZE } })
     items.value = data.content
     page.value = data.page
@@ -207,10 +209,26 @@ onMounted(() => {
       <button :class="{ active: tab === 'videos' }" @click="load('videos', 0)">我的投稿</button>
       <button :class="{ active: tab === 'favorites' }" @click="load('favorites', 0)">我的收藏</button>
       <button :class="{ active: tab === 'history' }" @click="load('history', 0)">观看历史</button>
+      <button :class="{ active: tab === 'following' }" @click="load('following', 0)">我的关注</button>
+      <button :class="{ active: tab === 'followers' }" @click="load('followers', 0)">我的粉丝</button>
     </div>
 
     <div v-if="loading" class="empty">正在加载……</div>
     <div v-else-if="!items.length" class="empty">这里暂时没有内容。</div>
+
+    <div v-else-if="tab === 'following' || tab === 'followers'" class="user-list">
+      <RouterLink v-for="user in items" :key="user.id" class="user-row card" :to="`/user/${user.id}`">
+        <div class="row-avatar">
+          <img v-if="user.avatar" :src="user.avatar" :alt="user.nickname" />
+          <template v-else>{{ user.nickname.slice(0, 1) }}</template>
+        </div>
+        <div class="user-copy">
+          <strong>{{ user.nickname }}</strong>
+          <p class="muted">{{ user.introduction || '这个人还没有填写个人简介' }}</p>
+        </div>
+        <time class="muted">{{ tab === 'following' ? '关注于' : '来自' }} {{ formatDate(user.followedAt) }}</time>
+      </RouterLink>
+    </div>
 
     <div v-else class="profile-list">
       <article v-for="item in items" :key="item.id" class="profile-item card">
@@ -256,6 +274,14 @@ onMounted(() => {
 .tabs { display: flex; gap: 8px; margin: 26px 0 18px; border-bottom: 1px solid #e3e5e7; }
 .tabs button { padding: 12px 18px; border: 0; border-bottom: 3px solid transparent; background: none; color: #61666d; }
 .tabs button.active { color: #0f0f0f; border-bottom-color: #0f0f0f; font-weight: 800; }
+.user-list { display: grid; gap: 10px; }
+.user-row { display: flex; align-items: center; gap: 14px; padding: 14px 18px; color: inherit; }
+.row-avatar { flex: 0 0 44px; width: 44px; height: 44px; display: grid; place-items: center; overflow: hidden; border-radius: 50%; color: #fff; background: #606060; font-weight: 800; }
+.row-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.user-copy { flex: 1; min-width: 0; }
+.user-copy strong { display: block; margin-bottom: 2px; }
+.user-copy p { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-row time { flex: 0 0 auto; font-size: .8rem; }
 .profile-list { display: grid; gap: 15px; }
 .profile-item { display: flex; gap: 20px; padding: 18px; }
 .thumb { flex: 0 0 240px; overflow: hidden; aspect-ratio: 16 / 9; border-radius: 12px; background: #eef0f4; }

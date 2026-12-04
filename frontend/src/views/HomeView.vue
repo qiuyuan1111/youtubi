@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api, { errorMessage } from '../api'
+import { auth } from '../auth'
 
 const route = useRoute()
 const router = useRouter()
@@ -12,6 +13,8 @@ const error = ref('')
 const page = ref(0)
 const totalPages = ref(0)
 const totalElements = ref(0)
+
+const followingFeed = () => route.query.feed === 'following' && Boolean(auth.user)
 
 async function loadCategories() {
   const { data } = await api.get('/categories')
@@ -29,7 +32,8 @@ async function loadVideos() {
       categoryId: route.query.categoryId || undefined,
       sort: route.query.sort || 'latest'
     }
-    const { data } = await api.get('/videos', { params })
+    const url = followingFeed() ? '/feed/following' : '/videos'
+    const { data } = await api.get(url, { params })
     videos.value = data.content
     totalPages.value = data.totalPages
     totalElements.value = data.totalElements
@@ -53,6 +57,14 @@ function chooseSort(sort) {
   const query = { ...route.query }
   if (sort === 'latest') delete query.sort
   else query.sort = sort
+  router.push({ path: '/', query })
+}
+
+function chooseFeed(feed) {
+  page.value = 0
+  const query = { ...route.query }
+  if (feed === 'following') query.feed = 'following'
+  else delete query.feed
   router.push({ path: '/', query })
 }
 
@@ -87,7 +99,7 @@ onMounted(async () => {
 
 <template>
   <div class="home-page">
-    <div class="category-strip" aria-label="视频分类">
+    <div v-if="!followingFeed()" class="category-strip" aria-label="视频分类">
       <button class="chip" :class="{ active: !route.query.categoryId }" @click="chooseCategory(null)">全部</button>
       <button
         v-for="category in categories"
@@ -101,12 +113,16 @@ onMounted(async () => {
     <section class="feed">
       <div class="feed-heading">
         <div>
-          <h1>{{ route.query.keyword ? `“${route.query.keyword}”的搜索结果` : '推荐' }}</h1>
+          <h1>{{ route.query.keyword ? `“${route.query.keyword}”的搜索结果` : followingFeed() ? '关注动态' : '推荐' }}</h1>
           <p v-if="route.query.keyword">为你找到 {{ totalElements }} 个相关视频</p>
         </div>
-        <div class="sort-tabs" aria-label="排序方式">
-          <button :class="{ active: !route.query.sort || route.query.sort === 'latest' }" @click="chooseSort('latest')">最新发布</button>
-          <button :class="{ active: route.query.sort === 'views' }" @click="chooseSort('views')">最多播放</button>
+        <div class="sort-tabs" aria-label="信息流与排序方式">
+          <button :class="{ active: !followingFeed() }" @click="chooseFeed('all')">推荐</button>
+          <button v-if="auth.user" :class="{ active: followingFeed() }" @click="chooseFeed('following')">关注</button>
+          <template v-if="!followingFeed()">
+            <button :class="{ active: !route.query.sort || route.query.sort === 'latest' }" @click="chooseSort('latest')">最新发布</button>
+            <button :class="{ active: route.query.sort === 'views' }" @click="chooseSort('views')">最多播放</button>
+          </template>
         </div>
       </div>
 
@@ -151,7 +167,7 @@ onMounted(async () => {
             </div>
             <div class="video-copy">
               <RouterLink :to="`/video/${video.id}`"><h2>{{ video.title }}</h2></RouterLink>
-              <p class="channel-name">{{ video.authorName }}</p>
+              <RouterLink class="channel-name" :to="`/user/${video.authorId}`">{{ video.authorName }}</RouterLink>
               <p>{{ formatCount(video.viewCount) }} 次观看 · {{ formatDate(video.createTime) }}</p>
             </div>
           </div>
